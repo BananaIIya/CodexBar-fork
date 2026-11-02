@@ -568,10 +568,21 @@ public enum CursorStatusProbeError: LocalizedError, Sendable {
     case parseFailed(String)
     case noSessionCookie
     case appSessionExpired
+    case appSessionKeychainAccessRequired
     case costRequestForbidden
 
     static let safariFullDiskAccessHint =
         "If you use Safari, grant CodexBar Full Disk Access in System Settings ▸ Privacy & Security."
+
+    /// Cursor can answer a signed-out request by redirecting to its WorkOS login instead of returning 401.
+    static func isLoginRedirect(_ response: HTTPURLResponse) -> Bool {
+        guard (300..<400).contains(response.statusCode),
+              let location = response.value(forHTTPHeaderField: "Location"),
+              let components = URLComponents(string: location),
+              let host = components.host?.lowercased()
+        else { return false }
+        return (host == "workos.com" || host.hasSuffix(".workos.com")) && components.path.hasSuffix("/authorize")
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -590,6 +601,8 @@ public enum CursorStatusProbeError: LocalizedError, Sendable {
             "Could not parse Cursor usage: \(msg)"
         case .appSessionExpired:
             "Cursor app session expired — open Cursor to sign in again, or sign in to cursor.com in your browser."
+        case .appSessionKeychainAccessRequired:
+            "Cursor's session is locked in the Keychain. Click Refresh and allow access to Cursor Safe Storage."
         case .noSessionCookie:
             #if os(macOS)
             "No Cursor session found. \(Self.safariFullDiskAccessHint) "
@@ -1377,7 +1390,9 @@ public struct CursorStatusProbe: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw CursorStatusProbeError.networkError("Invalid response")
         }
-        if http.statusCode == 401 || http.statusCode == 403 { throw CursorStatusProbeError.notLoggedIn }
+        if http.statusCode == 401 || http.statusCode == 403 || CursorStatusProbeError.isLoginRedirect(http) {
+            throw CursorStatusProbeError.notLoggedIn
+        }
         guard http.statusCode == 200 else {
             throw CursorStatusProbeError.networkError("HTTP \(http.statusCode)")
         }

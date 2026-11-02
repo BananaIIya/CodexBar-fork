@@ -8,6 +8,9 @@ import CSQLite3
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if os(macOS)
+import CryptoKit
+#endif
 
 #if os(macOS) || os(Linux)
 struct CursorSessionIdentity: Equatable, Sendable {
@@ -109,8 +112,16 @@ struct CursorSessionIdentity: Equatable, Sendable {
 #if os(macOS) || os(Linux)
 struct CursorAppAuthSession: Equatable, Sendable {
     static let persistedCookieMarker = "CodexBar Cursor.app local auth"
+    private static let persistedFingerprintPrefix = "\(Self.persistedCookieMarker) sha256:"
 
     let accessToken: String
+    /// SHA-256 of the encrypted token in Cursor's database this session belongs to. Never the token itself.
+    let encryptedTokenFingerprint: String?
+
+    init(accessToken: String, encryptedTokenFingerprint: String? = nil) {
+        self.accessToken = accessToken
+        self.encryptedTokenFingerprint = encryptedTokenFingerprint
+    }
 
     static func from(cookieHeader: String) -> Self? {
         for parts in CursorSessionIdentity.sessionTokenComponents(cookieHeader) {
@@ -121,6 +132,24 @@ struct CursorAppAuthSession: Equatable, Sendable {
             return Self(accessToken: token)
         }
         return nil
+    }
+
+    /// Restores CodexBar's saved copy along with the encrypted token it was decrypted from, if recorded.
+    static func from(persistedCookie cookie: HTTPCookie) -> Self? {
+        guard self.isPersistedCookie(cookie),
+              let session = self.from(cookieHeader: "\(cookie.name)=\(cookie.value)")
+        else { return nil }
+        let fingerprint = cookie.comment.flatMap { comment in
+            comment.hasPrefix(self.persistedFingerprintPrefix)
+                ? String(comment.dropFirst(self.persistedFingerprintPrefix.count))
+                : nil
+        }
+        return Self(accessToken: session.accessToken, encryptedTokenFingerprint: fingerprint)
+    }
+
+    /// Cursor holds an encrypted session, but its Safe Storage key cannot be read right now.
+    var isAwaitingKeychainAccess: Bool {
+        self.accessToken.isEmpty && self.encryptedTokenFingerprint != nil
     }
 
     var identity: CursorSessionIdentity? {
@@ -173,7 +202,8 @@ struct CursorAppAuthSession: Equatable, Sendable {
             .path: "/",
             .expires: self.expiresAt(),
             .secure: true,
-            .comment: Self.persistedCookieMarker,
+            .comment: self.encryptedTokenFingerprint.map { Self.persistedFingerprintPrefix + $0 }
+                ?? Self.persistedCookieMarker,
         ]
         guard let cookie = HTTPCookie(properties: properties) else {
             throw CursorStatusProbeError.parseFailed("Cursor.app session cookie could not be created")
@@ -182,12 +212,20 @@ struct CursorAppAuthSession: Equatable, Sendable {
     }
 
     static func isPersistedCookie(_ cookie: HTTPCookie) -> Bool {
-        cookie.name == "WorkosCursorSessionToken" && cookie.comment == self.persistedCookieMarker
+        guard cookie.name == "WorkosCursorSessionToken", let comment = cookie.comment else { return false }
+        return comment == self.persistedCookieMarker || comment.hasPrefix(self.persistedFingerprintPrefix)
     }
 }
 
 protocol CursorAppAuthSessionProviding: Sendable {
     func loadSession() throws -> CursorAppAuthSession?
+    func loadSession(savedSession: CursorAppAuthSession?) throws -> CursorAppAuthSession?
+}
+
+extension CursorAppAuthSessionProviding {
+    func loadSession(savedSession _: CursorAppAuthSession?) throws -> CursorAppAuthSession? {
+        try self.loadSession()
+    }
 }
 
 struct CursorAppAuthStore: CursorAppAuthSessionProviding {
@@ -247,6 +285,11 @@ struct CursorAppAuthStore: CursorAppAuthSessionProviding {
     #endif
 
     func loadSession() throws -> CursorAppAuthSession? {
+        try self.loadSession(savedSession: nil)
+    }
+
+    /// Returns `savedSession` without reading the Keychain when it was decrypted from the token Cursor holds now.
+    func loadSession(savedSession: CursorAppAuthSession?) throws -> CursorAppAuthSession? {
         guard FileManager.default.fileExists(atPath: self.dbPath),
               let accessToken = try self.accessToken(),
               !accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -258,20 +301,42 @@ struct CursorAppAuthStore: CursorAppAuthSessionProviding {
         if accessToken.hasPrefix(prefix),
            let encrypted = Data(base64Encoded: String(accessToken.dropFirst(prefix.count))),
            encrypted.starts(with: Data("v10".utf8)), encrypted.count > 3,
-           (encrypted.count - 3).isMultiple(of: 16),
-           let password = ChromiumSafeStorage.password(
-               service: "Cursor Safe Storage",
-               account: "Cursor",
-               allowPrompt: true),
-           let plaintext = ChromiumSafeStorage.decrypt(encrypted, key: ChromiumSafeStorage.deriveKey(from: password)),
-           let decoded = String(data: plaintext, encoding: .utf8)
+           (encrypted.count - 3).isMultiple(of: 16)
         {
-            return CursorAppAuthSession(accessToken: decoded)
+            let fingerprint = Self.fingerprint(encrypted)
+            if let savedSession, savedSession.encryptedTokenFingerprint == fingerprint {
+                return savedSession
+            }
+            var didReadKey = false
+            for account in ["Cursor Key", "Cursor"] {
+                guard let password = ChromiumSafeStorage.password(
+                    service: "Cursor Safe Storage",
+                    account: account,
+                    allowPrompt: true)
+                else { continue }
+                didReadKey = true
+                guard let plaintext = ChromiumSafeStorage.decrypt(
+                    encrypted, key: ChromiumSafeStorage.deriveKey(from: password)),
+                    let decoded = String(data: plaintext, encoding: .utf8)
+                else { continue }
+                return CursorAppAuthSession(accessToken: decoded, encryptedTokenFingerprint: fingerprint)
+            }
+            if !didReadKey, !KeychainAccessGate.isDisabled {
+                return CursorAppAuthSession(accessToken: "", encryptedTokenFingerprint: fingerprint)
+            }
         }
         #endif
         // Preserve an unusable session on decryption failure so stale persisted app auth cannot replace it.
         return CursorAppAuthSession(accessToken: accessToken.hasPrefix("cursor-safe-storage:") ? "" : accessToken)
     }
+
+    #if os(macOS)
+    private static func fingerprint(_ encryptedToken: Data) -> String {
+        SHA256.hash(data: encryptedToken)
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+    #endif
 
     private func accessToken() throws -> String? {
         do {

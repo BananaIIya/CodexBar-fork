@@ -508,6 +508,7 @@ struct CursorUsageEventsFetcher: Sendable {
         case 200: return
         case 401: throw CursorStatusProbeError.notLoggedIn
         case 403: throw CursorStatusProbeError.costRequestForbidden
+        case _ where CursorStatusProbeError.isLoginRedirect(http): throw CursorStatusProbeError.notLoggedIn
         default: throw CursorStatusProbeError.networkError("HTTP \(http.statusCode)")
         }
     }

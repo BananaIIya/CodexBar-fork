@@ -231,12 +231,24 @@ extension CursorStatusProbe {
     private func fetchPreferredAppSession<Value: Sendable>(
         context: AppSessionFetchContext<Value>) async throws -> AppSessionFetchResult<Value>
     {
+        let savedAppSession = context.storedCookies.lazy
+            .compactMap(CursorAppAuthSession.from(persistedCookie:))
+            .first
         let loadedAppSession: CursorAppAuthSession?
         do {
-            loadedAppSession = try self.appAuthStore.loadSession()
+            loadedAppSession = try self.appAuthStore.loadSession(savedSession: savedAppSession)
         } catch {
             loadedAppSession = nil
             context.log("Cursor.app local auth read failed: \(error.localizedDescription)")
+        }
+
+        if loadedAppSession?.isAwaitingKeychainAccess == true {
+            // An unreadable key says nothing about the login, so the saved copy stays on disk. It came from a
+            // different encrypted token and may belong to another account, so this refresh must not use it.
+            context.log("Cursor.app local auth needs Keychain access; falling back to browser cookies")
+            return .resumeFallback(
+                storedCookies: Self.removingPersistedAppSessions(from: context.storedCookies),
+                error: .appSessionKeychainAccessRequired)
         }
 
         // A session read directly from Cursor owns freshness. Only use CodexBar's persisted copy when the
