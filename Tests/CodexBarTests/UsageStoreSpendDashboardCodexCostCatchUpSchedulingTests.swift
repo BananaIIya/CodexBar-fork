@@ -25,7 +25,7 @@ extension UsageStoreSpendDashboardCodexCostCatchUpTests {
             guard delay > 0 else { return }
             delayed = true
             #expect(advances == (duration == 0.1 ? 8 : 3))
-            #expect(abs(delay - Double(advances) * duration * 999) < 0.000001)
+            #expect(abs(delay - Double(advances) * duration * 3) < 0.000001)
             throw CancellationError()
         }
         store.startSpendDashboardCodexCostCatchUpIfNeeded(accounts: [
@@ -70,7 +70,7 @@ extension UsageStoreSpendDashboardCodexCostCatchUpTests {
             }
             guard delay > 0 else { return }
             delayed = true
-            #expect(delay == 1998)
+            #expect(delay == 6)
             #expect(advances == expectedAdvances)
             throw CancellationError()
         }

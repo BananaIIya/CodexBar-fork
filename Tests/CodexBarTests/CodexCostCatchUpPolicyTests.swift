@@ -28,14 +28,14 @@ struct CodexCostCatchUpPolicyTests {
             lowPowerModeEnabled: false,
             thermalState: .nominal,
             completedPasses: 8))
-        #expect(capped.action == .runAfter(0.8 * 999))
+        #expect(capped.action == .runAfter(0.8 * (1 - 0.25) / 0.25))
         #expect(CodexCostCatchUpMode.automatic.scanDurationPerRefresh(after: 1.5) == 0.5)
         #expect(CodexCostCatchUpMode.automatic.scanDurationPerRefresh(after: 2) > 0)
         #expect(CodexCostCatchUpMode.accelerated.scanDurationPerRefresh(after: 20) == 10)
     }
 
     @Test
-    func `automatic mode targets one tenth percent duty cycle on AC power`() {
+    func `automatic mode targets a quarter duty cycle on AC power`() {
         let decision = CodexCostCatchUpPolicy().decision(for: .init(
             mode: .automatic,
             previousActiveDuration: 2,
@@ -43,11 +43,11 @@ struct CodexCostCatchUpPolicyTests {
             lowPowerModeEnabled: false,
             thermalState: .nominal))
 
-        #expect(decision == .init(action: .runAfter(1998), targetDutyCycle: 0.001))
+        #expect(decision == .init(action: .runAfter(6), targetDutyCycle: 0.25))
     }
 
     @Test
-    func `automatic mode targets one twentieth percent duty cycle for unknown power`() {
+    func `automatic mode targets an eighth duty cycle for unknown power`() {
         let decision = CodexCostCatchUpPolicy().decision(for: .init(
             mode: .automatic,
             previousActiveDuration: 2,
@@ -55,11 +55,11 @@ struct CodexCostCatchUpPolicyTests {
             lowPowerModeEnabled: false,
             thermalState: .nominal))
 
-        #expect(decision == .init(action: .runAfter(3998), targetDutyCycle: 0.0005))
+        #expect(decision == .init(action: .runAfter(14), targetDutyCycle: 0.125))
     }
 
     @Test
-    func `automatic mode targets one fiftieth percent duty cycle on battery`() {
+    func `automatic mode targets a sixteenth duty cycle on battery`() {
         let decision = CodexCostCatchUpPolicy().decision(for: .init(
             mode: .automatic,
             previousActiveDuration: 2,
@@ -67,7 +67,7 @@ struct CodexCostCatchUpPolicyTests {
             lowPowerModeEnabled: false,
             thermalState: .nominal))
 
-        #expect(decision == .init(action: .runAfter(9998), targetDutyCycle: 0.0002))
+        #expect(decision == .init(action: .runAfter(30), targetDutyCycle: 0.0625))
     }
 
     @Test

@@ -98,6 +98,14 @@ struct CodexCostCatchUpPolicy: Sendable {
     static let automaticBurstDuration: TimeInterval = 2
     static let constrainedRetryDelay: TimeInterval = 60
 
+    static func dutyCycle(for powerSource: CodexCostCatchUpPowerSource) -> Double {
+        switch powerSource {
+        case .ac: 0.25
+        case .unknown: 0.125
+        case .battery: 0.0625
+        }
+    }
+
     func decision(for input: Input) -> Decision {
         if input.thermalState == .critical {
             return Decision(
@@ -121,11 +129,10 @@ struct CodexCostCatchUpPolicy: Sendable {
             return Decision(action: .runAfter(0), targetDutyCycle: 1)
         }
 
-        let dutyCycle = switch input.powerSource {
-        case .ac: 0.001
-        case .battery: 0.0002
-        case .unknown: 0.0005
-        }
+        // Catch-up is one-time indexing at utility QoS. The previous 0.1% / 0.02% duty cycles spread a
+        // gigabyte-scale history over hours to days, so cost totals stayed partial for most of a session.
+        // These binary fractions keep a modest background share and finish typical histories in minutes.
+        let dutyCycle = Self.dutyCycle(for: input.powerSource)
         let activeDuration = max(0, input.previousActiveDuration ?? 0)
         // Cheap discovery pages share one burst; readiness is still checked after every page.
         if activeDuration < Self.automaticBurstDuration, input.completedPasses < 8 {

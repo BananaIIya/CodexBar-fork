@@ -66,7 +66,7 @@ struct UsageStoreSpendDashboardCodexCostCatchUpCacheTests {
         store.startSpendDashboardCodexCostCatchUpIfNeeded(accounts: accounts)
         let original = try #require(store.spendDashboardCodexCostCatchUpTask)
         try await sleep.waitForPendingCount(1)
-        #expect(scheduledDelay == 1998)
+        #expect(scheduledDelay == 6)
         #expect(scanPasses == 1)
         #expect(store.spendDashboardCodexCostCatchUpActivity?.phase == .indexing)
 

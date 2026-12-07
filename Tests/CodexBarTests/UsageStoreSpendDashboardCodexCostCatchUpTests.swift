@@ -28,7 +28,7 @@ struct UsageStoreSpendDashboardCodexCostCatchUpTests {
             accounts: [Self.account(id: "account", cacheIdentity: "cache-account")])
         let task = try #require(store.spendDashboardCodexCostCatchUpTask)
         await task.value
-        #expect(sleeps == [0, 1998])
+        #expect(sleeps == [0, 6])
     }
 
     @Test(arguments: [CodexCostCatchUpMode.automatic, .accelerated])

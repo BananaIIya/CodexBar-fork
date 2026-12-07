@@ -132,7 +132,7 @@ struct UsageStoreCodexCostCatchUpTests {
             guard delay > 0 else { return }
             delayed = true
             #expect(advances == (duration == 0.1 ? 8 : 3))
-            #expect(abs(delay - Double(advances) * duration * 999) < 0.000001)
+            #expect(abs(delay - Double(advances) * duration * 3) < 0.000001)
             throw CancellationError()
         }
         store.startCodexCostCatchUpIfNeeded()
@@ -173,7 +173,7 @@ struct UsageStoreCodexCostCatchUpTests {
             }
             guard delay > 0 else { return }
             delayed = true
-            #expect(delay == 1998)
+            #expect(delay == 6)
             #expect(advances == expectedAdvances)
             throw CancellationError()
         }
@@ -211,7 +211,7 @@ struct UsageStoreCodexCostCatchUpTests {
         store.startCodexCostCatchUpIfNeeded()
         let task = try #require(store.codexCostCatchUpTask)
         await task.value
-        #expect(sleeps == [0, 1998])
+        #expect(sleeps == [0, 6])
     }
 
     @Test(arguments: [CodexCostCatchUpPowerSource.ac, .battery, .unknown])
@@ -388,7 +388,7 @@ struct UsageStoreCodexCostCatchUpTests {
 
         #expect(advanceCount == 2)
         #expect(snapshotLoadCount == 1)
-        #expect(sleepDurations == [0, 1998])
+        #expect(sleepDurations == [0, 6])
         #expect(store.tokenSnapshot(for: .codex)?.last30DaysCostUSD == 1)
         #expect(store.tokenError(for: .codex) == nil)
     }

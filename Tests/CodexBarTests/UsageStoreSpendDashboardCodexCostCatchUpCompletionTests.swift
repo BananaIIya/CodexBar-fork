@@ -359,7 +359,7 @@ private final class DashboardCatchUpCompletionFixture {
     func start() async throws {
         self.store.startSpendDashboardCodexCostCatchUpIfNeeded(accounts: self.accounts)
         try await self.sleep.waitForPendingCount(1)
-        #expect(self.scheduledDelay == 1998)
+        #expect(self.scheduledDelay == 6)
         #expect(self.scanPasses == 1)
         #expect(self.store.spendDashboardCodexCostCatchUpActivity?.phase == .indexing)
     }

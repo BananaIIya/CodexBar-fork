@@ -80,7 +80,7 @@ struct CodexCostCatchUpRecoveryTests {
             #expect(sleeps.allSatisfy { $0 == 0 })
         } else {
             #expect(budgets.dropFirst(2).first == 2)
-            #expect(sleeps.contains { abs($0 - 3.998 * 999) < 0.000001 })
+            #expect(sleeps.contains { abs($0 - 3.998 * 3) < 0.000001 })
         }
         let activity = dashboard ? store.spendDashboardCodexCostCatchUpActivity : store.codexCostCatchUpActivity
         #expect(activity?.phase == (stillStalled ? .paused : .complete))
