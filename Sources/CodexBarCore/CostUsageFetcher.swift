@@ -352,8 +352,7 @@ public struct CostUsageFetcher: Sendable {
             var options = scanOptions
             let yieldedBeforeAttempt = CostUsageScanExecutor.LockedState(false)
             options.codexScanDidYieldBeforeFileAttempt = { value in yieldedBeforeAttempt.withLock { $0 = value } }
-            _ = try CostUsageScanner.loadDailyReportCancellable(
-                provider: .codex,
+            _ = try CostUsageScanner.refreshCodexCacheCancellable(
                 since: since,
                 until: now,
                 now: now,
@@ -865,14 +864,29 @@ public struct CostUsageFetcher: Sendable {
         // These synchronous scans can run for minutes on large archives. The dedicated queue keeps
         // them off the cooperative pool and bridges task cancellation into scanner-level checks.
         return try await CostUsageScanExecutor.run { checkCancellation in
-            var daily = try CostUsageScanner.loadDailyReportCancellable(
-                provider: provider,
-                since: since,
-                until: now,
-                now: now,
-                options: options.scanOptions,
-                reportContext: options.reportContext,
-                checkCancellation: checkCancellation)
+            // The Codex report is read back from the store below, so its scan only refreshes the cache instead of
+            // pricing every row into a report that would be replaced.
+            let scannedCodexDaily: CostUsageDailyReport?
+            var daily: CostUsageDailyReport
+            if provider == .codex {
+                scannedCodexDaily = try CostUsageScanner.refreshCodexCacheCancellable(
+                    since: since,
+                    until: now,
+                    now: now,
+                    options: options.scanOptions,
+                    checkCancellation: checkCancellation)
+                daily = scannedCodexDaily ?? CostUsageDailyReport(data: [], summary: nil)
+            } else {
+                scannedCodexDaily = nil
+                daily = try CostUsageScanner.loadDailyReportCancellable(
+                    provider: provider,
+                    since: since,
+                    until: now,
+                    now: now,
+                    options: options.scanOptions,
+                    reportContext: options.reportContext,
+                    checkCancellation: checkCancellation)
+            }
             try checkCancellation()
 
             if provider == .vertexai,
@@ -914,6 +928,11 @@ public struct CostUsageFetcher: Sendable {
                    let previous = view.previousReport(range: range, rootsFingerprint: rootsFingerprint)
                 {
                     staleSnapshotUpdatedAt = previous.updatedAt
+                    // The scan returns this same retained report; it skipped its build only when its own cache
+                    // had none, so the stored snapshot is the one this stale presentation describes.
+                    if scannedCodexDaily == nil {
+                        daily = previous.report
+                    }
                 } else {
                     let reports = view.reports(range: range, cacheRoot: options.scanOptions.cacheRoot, roots: roots)
                     daily = reports.daily

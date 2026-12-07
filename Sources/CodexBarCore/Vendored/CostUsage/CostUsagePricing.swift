@@ -431,7 +431,7 @@ enum CostUsagePricing {
     /// shared by direct lookup and unknown-price refresh so a newly downloaded catalog is checked
     /// under the same identity that was used to resolve the model.
     static func codexModelsDevPricingTargets(for rawModel: String) -> [(providerID: String, modelID: String)] {
-        let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rawModel.trimmingWhitespaceAndNewlinesFast()
         guard !trimmed.isEmpty else { return [] }
         if let slash = trimmed.firstIndex(of: "/") {
             let routeID = String(trimmed[..<slash]).lowercased()
@@ -460,7 +460,11 @@ enum CostUsagePricing {
     }
 
     static func normalizeCodexModel(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        CostUsageModelNormalizationMemo.codex.value(for: raw) { self.uncachedNormalizeCodexModel($0) }
+    }
+
+    private static func uncachedNormalizeCodexModel(_ raw: String) -> String {
+        var trimmed = raw.trimmingWhitespaceAndNewlinesFast()
         if trimmed.hasPrefix("openai/") {
             trimmed = String(trimmed.dropFirst("openai/".count))
         }
@@ -507,7 +511,11 @@ enum CostUsagePricing {
     }
 
     static func normalizeClaudeModel(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        CostUsageModelNormalizationMemo.claude.value(for: raw) { self.uncachedNormalizeClaudeModel($0) }
+    }
+
+    private static func uncachedNormalizeClaudeModel(_ raw: String) -> String {
+        var trimmed = raw.trimmingWhitespaceAndNewlinesFast()
         if trimmed.hasPrefix("anthropic.") {
             trimmed = String(trimmed.dropFirst("anthropic.".count))
         }
@@ -536,7 +544,7 @@ enum CostUsagePricing {
     }
 
     static func customPricingOverlay(fileURL: URL? = nil) -> CostUsageCustomPricing {
-        CostUsageCustomPricing.load(fileURL: fileURL)
+        CostUsageCustomPricingOverlayCache.shared.overlay(fileURL: fileURL)
     }
 
     static func resolvedCodexPricing(
@@ -546,7 +554,11 @@ enum CostUsagePricing {
         modelsDevCacheRoot: URL?,
         pricingResolver: CodexResolver? = nil) -> CodexPricing?
     {
-        let key = pricingResolver?.normalize(model) ?? self.normalizeCodexModel(model)
+        // A resolver owns one immutable catalog, so it can memoize this per model for the whole report build.
+        if let pricingResolver {
+            return pricingResolver.resolvedPricing(model: model, pricingDate: pricingDate)
+        }
+        let key = self.normalizeCodexModel(model)
         guard key != self.codexUnattributedModel else { return nil }
         // Known historical rates take precedence over today’s catalog. Callers resolve custom
         // overlays before reaching this lookup.
@@ -556,11 +568,20 @@ enum CostUsagePricing {
         {
             return historical.pricing
         }
-        let modelsDevLookup = if let pricingResolver {
-            pricingResolver.lookup(model)
-        } else {
-            self.codexModelsDevLookup(model: model, catalog: modelsDevCatalog, cacheRoot: modelsDevCacheRoot)
-        }
+        return self.currentCodexPricing(
+            key: key,
+            modelsDevLookup: self.codexModelsDevLookup(
+                model: model,
+                catalog: modelsDevCatalog,
+                cacheRoot: modelsDevCacheRoot))
+    }
+
+    static func historicalCodexPricing(forNormalizedModel key: String) -> (cutoff: Date, pricing: CodexPricing)? {
+        self.codexHistoricalPricing[key]
+    }
+
+    /// Pricing for a normalized model once historical cutoffs no longer apply.
+    static func currentCodexPricing(key: String, modelsDevLookup: ModelsDevPricingLookup?) -> CodexPricing? {
         if let lookup = modelsDevLookup {
             let bundled = lookup.pricing.providerID == self.codexModelsDevProviderID ? self.codex[key] : nil
             // A missing catalog context block means models.dev has no long-context opinion, so use
@@ -949,7 +970,7 @@ extension CostUsagePricing {
         // Claude's documented context-window alias stays inside Kimi Code, after every exact route match.
         if targets.contains(where: {
             $0.providerID == "kimi-for-coding"
-                && $0.modelID.trimmingCharacters(in: .whitespacesAndNewlines) == "k3[1m]"
+                && $0.modelID.trimmingWhitespaceAndNewlinesFast() == "k3[1m]"
         }) {
             targets.append(("kimi-for-coding", "k3"))
         }
@@ -959,7 +980,7 @@ extension CostUsagePricing {
     private static func claudeUnaliasedModelsDevPricingTargets(
         for rawModel: String) -> [(providerID: String, modelID: String)]
     {
-        let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rawModel.trimmingWhitespaceAndNewlinesFast()
         guard !trimmed.isEmpty else { return [] }
         if let slash = trimmed.firstIndex(of: "/") {
             let codexTargets = self.codexModelsDevPricingTargets(for: trimmed)
@@ -1025,7 +1046,7 @@ extension CostUsagePricing {
         catalog: ModelsDevCatalog?,
         cacheRoot: URL?) -> ModelsDevPricingLookup?
     {
-        let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rawModel.trimmingWhitespaceAndNewlinesFast()
         let hasExplicitRoute = trimmed.contains("/")
         let hasPreferredVendor = self.claudeFirstPartyModelsDevPreferredProviderIDs(for: trimmed) != nil
         var matches: [ModelsDevPricingLookup] = []
@@ -1045,5 +1066,39 @@ extension CostUsagePricing {
         let matchedProviderIDs = Set(matches.map(\.pricing.providerID))
         guard matchedProviderIDs.count == 1 else { return nil }
         return matches.first
+    }
+}
+
+/// Model normalization is a pure function of the raw model string and the immutable built-in tables, but each
+/// uncached call trims through Foundation and compiles a regular expression. Scans and report builds normalize
+/// once per usage row, over a handful of distinct model names, so results are memoized. Keys are the exact UTF-8
+/// bytes (String equality folds canonically equivalent spellings), oversized inputs bypass the memo, and a full
+/// memo starts over rather than growing with transcript-controlled input.
+final class CostUsageModelNormalizationMemo: @unchecked Sendable {
+    static let codex = CostUsageModelNormalizationMemo()
+    static let claude = CostUsageModelNormalizationMemo()
+
+    private static let capacity = 1024
+    private static let keyByteLimit = 512
+    private let lock = NSLock()
+    private var values: [[UInt8]: String] = [:]
+
+    func value(for raw: String, compute: (String) -> String) -> String {
+        guard raw.utf8.count <= Self.keyByteLimit else { return compute(raw) }
+        let key = Array(raw.utf8)
+        self.lock.lock()
+        if let cached = self.values[key] {
+            self.lock.unlock()
+            return cached
+        }
+        self.lock.unlock()
+        let computed = compute(raw)
+        self.lock.lock()
+        if self.values.count >= Self.capacity {
+            self.values.removeAll(keepingCapacity: true)
+        }
+        self.values[key] = computed
+        self.lock.unlock()
+        return computed
     }
 }

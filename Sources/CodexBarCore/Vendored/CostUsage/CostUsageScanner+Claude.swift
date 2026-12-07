@@ -294,9 +294,9 @@ extension CostUsageScanner {
             return .request(messageId: messageId, requestId: requestId)
         }
         // Proxy responses can omit requestId while repeating usage for the same message.
-        guard !messageId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard !messageId.trimmingWhitespaceAndNewlinesFast().isEmpty,
               let sessionId = row.sessionId,
-              !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              !sessionId.trimmingWhitespaceAndNewlinesFast().isEmpty
         else { return nil }
         return .session(sessionId: sessionId, messageId: messageId)
     }

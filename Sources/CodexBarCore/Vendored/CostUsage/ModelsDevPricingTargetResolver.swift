@@ -8,7 +8,7 @@ struct ModelsDevPricingTarget: Hashable, Sendable {
 enum ModelsDevPricingTargetResolver {
     static func targets(providerID rawProviderID: String, modelID rawModelID: String) -> [ModelsDevPricingTarget] {
         let providerID = self.normalizedProviderID(rawProviderID)
-        let modelID = rawModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelID = rawModelID.trimmingWhitespaceAndNewlinesFast()
         guard !providerID.isEmpty, self.isValidModelID(modelID) else { return [] }
 
         let resolvedModelID = self.modelID(modelID, for: providerID)

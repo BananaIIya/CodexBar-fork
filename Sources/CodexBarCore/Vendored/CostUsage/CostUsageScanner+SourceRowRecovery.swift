@@ -171,7 +171,7 @@ extension CostUsageScanner {
         let output: Int
 
         init?(_ row: CodexUsageRow) {
-            guard let turnID = row.turnID, !turnID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            guard let turnID = row.turnID, !turnID.trimmingWhitespaceAndNewlinesFast().isEmpty,
                   let timestampUnixMs = row.timestampUnixMs,
                   row.input >= 0, row.cached >= 0, row.output >= 0
             else { return nil }

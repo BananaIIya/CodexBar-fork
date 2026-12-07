@@ -221,7 +221,7 @@ extension CostUsageScanner {
 
         private static func normalizedSessionID(_ value: String?) -> String? {
             guard let value else { return nil }
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = value.trimmingWhitespaceAndNewlinesFast()
             return trimmed.isEmpty ? nil : trimmed
         }
     }

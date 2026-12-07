@@ -1,7 +1,12 @@
 import Foundation
 
 package enum TestProcessSafety {
-    package static var isRunning: Bool {
+    /// Whether this process is a test runner. The answer cannot change after launch, and computing it costs a
+    /// class lookup, two environment copies and (on macOS) a walk over every loaded bundle, so it is resolved
+    /// once. Hot paths such as cost-report pricing and HTTP client setup read it repeatedly.
+    package static let isRunning: Bool = Self.computeIsRunning()
+
+    private static func computeIsRunning() -> Bool {
         if self.isRunningUnderTests(
             hasLoadedXCTestCase: NSClassFromString("XCTestCase") != nil,
             arguments: CommandLine.arguments)

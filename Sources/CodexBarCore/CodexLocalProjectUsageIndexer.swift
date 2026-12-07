@@ -60,8 +60,7 @@ enum CodexLocalProjectUsageIndexer {
             calendar: scannerOptions.calendar)
 
         progress?(CodexLocalProjectUsageIndexProgress(phase: .scanningLogs))
-        _ = try CostUsageScanner.loadDailyReportCancellable(
-            provider: .codex,
+        _ = try CostUsageScanner.refreshCodexCacheCancellable(
             since: comparisonSince,
             until: until,
             now: now,

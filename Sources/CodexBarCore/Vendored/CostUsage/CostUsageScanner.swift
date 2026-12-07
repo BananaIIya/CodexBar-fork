@@ -2164,7 +2164,8 @@ enum CostUsageScanner {
                 range: range,
                 now: now,
                 options: options,
-                checkCancellation: checkCancellation)
+                buildsReport: true,
+                checkCancellation: checkCancellation) ?? emptyReport
         case .claude:
             return try self.loadClaudeDaily(
                 provider: .claude,
@@ -2186,6 +2187,28 @@ enum CostUsageScanner {
         default:
             return emptyReport
         }
+    }
+
+    /// Brings the Codex cache up to date like `loadDailyReportCancellable(provider: .codex, ...)`, but skips
+    /// pricing the refreshed cache into a report. Callers that read their report back from the store (or only
+    /// need the scan side effect) would otherwise build every report twice. Returns the scanner's report only
+    /// when it was available without that build (a retained previous report or a validation fallback);
+    /// `nil` means the refresh finished and the store holds the result.
+    static func refreshCodexCacheCancellable(
+        since: Date,
+        until: Date,
+        now: Date = Date(),
+        options: Options = Options(),
+        checkCancellation: CancellationCheck?) throws -> CostUsageDailyReport?
+    {
+        let range = CostUsageDayRange(since: since, until: until, calendar: options.calendar)
+        try checkCancellation?()
+        return try self.loadCodexDaily(
+            range: range,
+            now: now,
+            options: options,
+            buildsReport: false,
+            checkCancellation: checkCancellation)
     }
 
     // MARK: - Day keys
@@ -3559,7 +3582,7 @@ enum CostUsageScanner {
     private static let codexJSONFieldCurrentWorkingDirectoryCamel = Array("currentWorkingDirectory".utf8)
 
     static func codexModelEvidence(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        guard let trimmed = raw?.trimmingWhitespaceAndNewlinesFast(), !trimmed.isEmpty else { return nil }
         return trimmed
     }
 
@@ -3595,7 +3618,7 @@ enum CostUsageScanner {
     private static func codexIsSubagentThread(from payload: [String: Any]?) -> Bool {
         guard let payload else { return false }
         if let source = payload["source"] as? String {
-            return source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "subagent"
+            return source.trimmingWhitespaceAndNewlinesFast().lowercased() == "subagent"
         }
         if let source = payload["source"] as? [String: Any] {
             return source["subagent"] is String || source["subagent"] is [String: Any]
@@ -3618,7 +3641,7 @@ enum CostUsageScanner {
     }
 
     static func normalizedCodexProjectPath(_ rawPath: String?) -> String? {
-        guard let rawPath = rawPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let rawPath = rawPath?.trimmingWhitespaceAndNewlinesFast(),
               !rawPath.isEmpty
         else { return nil }
         let expanded = (rawPath as NSString).expandingTildeInPath
@@ -3958,7 +3981,7 @@ enum CostUsageScanner {
             historyBaseThreadId: Self.codexHistoryBaseThreadId(from: payload),
             requestSessionID: payload?["session_id"] as? String,
             hasCreatorAccount: (payload?["creator_account_id"] as? String)
-                .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false)
+                .map { !$0.trimmingWhitespaceAndNewlinesFast().isEmpty } ?? false)
     }
 
     private static func parseCodexSessionMetadata(
@@ -5999,7 +6022,8 @@ enum CostUsageScanner {
         range: CostUsageDayRange,
         now: Date,
         options: Options,
-        checkCancellation: CancellationCheck?) throws -> CostUsageDailyReport
+        buildsReport: Bool,
+        checkCancellation: CancellationCheck?) throws -> CostUsageDailyReport?
     {
         let loadedCache = Self.loadCodexCache(options: options, range: range)
         defer { loadedCache.release() }
@@ -6551,6 +6575,7 @@ enum CostUsageScanner {
         {
             return previous.report
         }
+        guard buildsReport else { return nil }
         return Self.buildCodexReportFromCache(
             cache: cache,
             range: range,

@@ -1382,9 +1382,19 @@ extension CostUsageScanner {
 }
 
 extension Data {
+    /// Byte-substring test used as a prefilter on every JSONL line. Foundation's `range(of:)` is a naive
+    /// element-by-element search plus a needle `Data` allocation per call; `memmem` is vectorized and
+    /// allocation-free. An empty needle or haystack matches nothing, as `range(of:)` does.
     func containsAscii(_ needle: String) -> Bool {
-        guard let n = needle.data(using: .utf8) else { return false }
-        return self.range(of: n) != nil
+        var needle = needle
+        return needle.withUTF8 { needleBytes in
+            guard let needleBase = needleBytes.baseAddress, needleBytes.count > 0, needleBytes.count <= self.count
+            else { return false }
+            return self.withUnsafeBytes { haystack in
+                guard let base = haystack.baseAddress else { return false }
+                return memmem(base, haystack.count, needleBase, needleBytes.count) != nil
+            }
+        }
     }
 }
 

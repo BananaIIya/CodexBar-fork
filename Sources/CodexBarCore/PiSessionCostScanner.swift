@@ -405,7 +405,7 @@ enum PiSessionCostScanner {
 
     private static func pricingContext(now: Date, cacheRoot: URL?) -> ModelsDevPricingContext {
         let modelsDevArtifact = ModelsDevCache.load(now: now, cacheRoot: cacheRoot).artifact
-        let customPricingFingerprint = CostUsageCustomPricing.load().fingerprint
+        let customPricingFingerprint = CostUsagePricing.customPricingOverlay().fingerprint
         return ModelsDevPricingContext(
             catalog: modelsDevArtifact?.catalog,
             cacheRoot: cacheRoot,

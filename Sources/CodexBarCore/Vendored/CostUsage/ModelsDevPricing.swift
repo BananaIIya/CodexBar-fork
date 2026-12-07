@@ -178,7 +178,7 @@ struct ModelsDevProvider: Codable, Equatable {
     }
 
     static func normalizeProviderID(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        raw.trimmingWhitespaceAndNewlinesFast().lowercased()
     }
 
     func pricing(modelID rawModelID: String, exactModelID: Bool = false) -> ModelsDevPricingLookup? {
@@ -323,7 +323,7 @@ enum ModelsDevModelIDNormalizer {
     }
 
     static func normalize(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        raw.trimmingWhitespaceAndNewlinesFast()
     }
 
     static func stableIdentity(_ raw: String) -> String {
@@ -357,7 +357,7 @@ enum ModelsDevModelIDNormalizer {
             candidates.append(normalized)
         }
 
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingWhitespaceAndNewlinesFast()
         append(trimmed)
 
         if trimmed.hasPrefix("openai/") {

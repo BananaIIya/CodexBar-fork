@@ -11,7 +11,7 @@ enum CostUsagePricingKey {
         formulaVersion: Int,
         parserHash: String? = nil,
         modelsDevProviderIDs: Set<String> = CostUsagePricing.codexModelsDevProviderIDs,
-        customPricingFingerprint: String = CostUsageCustomPricing.load().fingerprint) -> String
+        customPricingFingerprint: String = CostUsagePricing.customPricingOverlay().fingerprint) -> String
     {
         var parts = [
             "costFormulaVersion=\(formulaVersion)",

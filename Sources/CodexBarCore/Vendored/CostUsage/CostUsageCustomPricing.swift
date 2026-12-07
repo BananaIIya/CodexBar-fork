@@ -4,6 +4,13 @@ import CryptoKit
 import Crypto
 #endif
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// User overlay for list-price estimates. Values are USD per million tokens.
 /// Exact key match only; `0` is free; a missing field stays unknown and is not
@@ -76,6 +83,8 @@ public struct CostUsageCustomPricing: Sendable, Equatable {
     }
 
     public func rates(providerID: String? = nil, model: String) -> Rates? {
+        // Most installs have no overlay; report builds ask once per usage row.
+        guard !self.entries.isEmpty else { return nil }
         let modelKey = Self.normalizeKey(model)
         guard !modelKey.isEmpty else { return nil }
         if let exact = self.entries[modelKey] {
@@ -158,7 +167,26 @@ public struct CostUsageCustomPricing: Sendable, Equatable {
     }
 
     static func normalizeKey(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if Self.isNormalizedASCIIKey(raw) { return raw }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// ASCII keys without uppercase letters or edge whitespace are already normalized. Any non-ASCII byte
+    /// (including Unicode whitespace such as U+00A0) takes the Foundation path.
+    private static func isNormalizedASCIIKey(_ raw: String) -> Bool {
+        var utf8 = raw.utf8.makeIterator()
+        guard var previous = utf8.next() else { return true }
+        if Self.isASCIIWhitespace(previous) { return false }
+        repeat {
+            if previous >= 0x80 || (previous >= 0x41 && previous <= 0x5A) { return false }
+            guard let next = utf8.next() else { break }
+            previous = next
+        } while true
+        return !Self.isASCIIWhitespace(previous)
+    }
+
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || (byte >= 0x09 && byte <= 0x0D)
     }
 
     private static func rates(from value: Any) -> Rates? {
@@ -189,5 +217,79 @@ public struct CostUsageCustomPricing: Sendable, Equatable {
         }
         guard number.isFinite, number >= 0 else { return nil }
         return number
+    }
+}
+
+/// Process-wide memo for the custom-pricing overlay. Report builds resolve the overlay once per projection, and
+/// an uncached load copies the environment, creates the Application Support directory and reads the file. The
+/// memo revalidates against the file's device, inode, size and modification time on every call, so edits apply
+/// to the next report exactly as before.
+final class CostUsageCustomPricingOverlayCache: @unchecked Sendable {
+    static let shared = CostUsageCustomPricingOverlayCache()
+
+    private struct Stamp: Equatable {
+        let device: UInt64
+        let inode: UInt64
+        let size: Int64
+        let modifiedSeconds: Int64
+        let modifiedNanoseconds: Int64
+    }
+
+    private struct Entry {
+        let stamp: Stamp?
+        let value: CostUsageCustomPricing
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var defaultURL: URL?
+
+    func overlay(fileURL: URL?) -> CostUsageCustomPricing {
+        let url: URL
+        if let fileURL {
+            url = fileURL
+        } else {
+            // Matches `CostUsageCustomPricing.load(fileURL: nil)`: test runners never read the user's overlay.
+            if TestProcessSafety.isRunning { return .empty }
+            url = self.resolvedDefaultURL()
+        }
+        let path = url.path
+        let stamp = Self.stamp(atPath: path)
+        self.lock.lock()
+        if let entry = self.entries[path], entry.stamp == stamp {
+            self.lock.unlock()
+            return entry.value
+        }
+        self.lock.unlock()
+        let value = stamp == nil ? .empty : CostUsageCustomPricing.load(fileURL: url)
+        self.lock.lock()
+        self.entries[path] = Entry(stamp: stamp, value: value)
+        self.lock.unlock()
+        return value
+    }
+
+    private func resolvedDefaultURL() -> URL {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        if let defaultURL { return defaultURL }
+        let resolved = CostUsageCustomPricing.defaultFileURL()
+        self.defaultURL = resolved
+        return resolved
+    }
+
+    private static func stamp(atPath path: String) -> Stamp? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        #if canImport(Darwin)
+        let modified = info.st_mtimespec
+        #else
+        let modified = info.st_mtim
+        #endif
+        return Stamp(
+            device: UInt64(truncatingIfNeeded: info.st_dev),
+            inode: UInt64(truncatingIfNeeded: info.st_ino),
+            size: Int64(info.st_size),
+            modifiedSeconds: Int64(modified.tv_sec),
+            modifiedNanoseconds: Int64(modified.tv_nsec))
     }
 }

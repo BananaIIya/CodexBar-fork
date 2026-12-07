@@ -175,7 +175,8 @@ extension CostUsageStore {
                 recorder: self.scopedReadWorkRecorderForTesting,
                 tokenSnapshotsLoaded: tokenSnapshotsLoaded,
                 unloadedTokenSnapshotPathRecorder: { unloadedTokenSnapshotPaths.insert($0) },
-                decodedUsageRows: usageRows.rowsByPath),
+                decodedUsageRows: usageRows.rowsByPath,
+                decodedFileDetails: usageRows.fileDetails),
             persistence: CodexPersistenceState(
                 snapshot: snapshot,
                 snapshotCounts: tokenSnapshotsLoaded ? nil :

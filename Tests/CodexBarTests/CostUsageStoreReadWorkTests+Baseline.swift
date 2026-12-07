@@ -496,7 +496,7 @@ extension CostUsageStoreReadWorkTests {
     }
 
     @Test
-    func `fresh refresh shares file reports after the scan report`() async throws {
+    func `fresh refresh builds only the published projections`() async throws {
         let fixture = try ReadWorkFixture(fileCount: 4, rowsPerFile: 20)
         defer { fixture.remove() }
         let recorder = CostUsageStoreReadWorkRecorder(databaseURL: fixture.store.databaseURL)
@@ -513,8 +513,8 @@ extension CostUsageStoreReadWorkTests {
                 scannerOptions: fixture.options)
         }
         #expect(snapshot == fixture.fullCachedSnapshot())
-        // The scanner also builds its own daily report before the three publication projections.
+        // The scan only refreshes the cache; the daily, per-file and project projections are built once each.
         print("[fresh-refresh-work] files=4 reportBuilds=\(recorder.snapshot().reportBuilds)")
-        #expect(recorder.snapshot().reportBuilds == 7)
+        #expect(recorder.snapshot().reportBuilds == 6)
     }
 }
