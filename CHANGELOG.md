@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- Local custom build: decode unseen `.jsonl.zst` Codex history with the existing resumable archive reader, preserving 0.83.0 accounting, home isolation, and duplicate prevention.
+
 - Codex: apply GPT-6.1 Sol Fast pricing, including long-context requests, and refresh request tiers when a turn resumes. (#4814) Thanks @cassiarota!
 - LiteLLM: show member overrides or the team's default budget with matching team-scoped spend, ignoring mismatched memberships (#4842, #4843). Thanks @cnietoc!
 - Claude: isolate watchdog children at spawn, preserve their exit status, and clean up only session-owned processes and sleep inhibitors (#4829, #4830). Thanks @Quinnod345!

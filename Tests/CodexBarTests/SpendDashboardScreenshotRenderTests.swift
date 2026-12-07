@@ -555,7 +555,7 @@ final class SpendDashboardScreenshotRenderTests: XCTestCase {
                 "overview-spend-summary",
                 AnyView(
                     OverviewSpendSummaryCardView(
-                        summary: OverviewSpendSummary(model: thirty, providerCount: 2),
+                        summary: CursorOverviewProofFixture.cardTotal(thirty)!,
                         days: 30,
                         width: 320)
                         .padding(.vertical, 8)

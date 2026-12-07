@@ -94,21 +94,29 @@ enum AntigravityLocalReader {
     /// Antigravity records routing variants of a vendor model (`-tiered`, `-low`, `-thinking`)
     /// that bill at the base model's public price, and product aliases that name no catalogued
     /// model at all. The alias stays provider-local so shared Claude pricing keeps reporting
-    /// unknown Claude variants as unpriced.
+    /// unknown Claude variants as unpriced. Variants stack (`<model>-tiered-high` is the tiered route at high
+    /// effort), so suffixes are removed until none is left.
     static func pricingBaseModelID(for model: String) -> String? {
-        let lowered = model.lowercased()
-        if let alias = self.pricingModelAliases[lowered] { return alias }
-        guard let suffix = self.routingVariantSuffixes.first(where: lowered.hasSuffix) else { return nil }
-        let base = String(model.dropLast(suffix.count))
-        return base.isEmpty ? nil : self.pricingModelAliases[base.lowercased()] ?? base
+        if let alias = self.pricingModelAliases[model.lowercased()] { return alias }
+        var base = model
+        while let suffix = self.routingVariantSuffixes.first(where: base.lowercased().hasSuffix) {
+            base = String(base.dropLast(suffix.count))
+            guard !base.isEmpty else { return nil }
+            if let alias = self.pricingModelAliases[base.lowercased()] { return alias }
+        }
+        return base == model ? nil : base
     }
 
-    private static let routingVariantSuffixes = ["-tiered", "-low", "-thinking"]
+    /// Effort tiers (`-low` through `-max`, e.g. `claude-sonnet-5-5-medium`) change reasoning depth, not the rate.
+    private static let routingVariantSuffixes = ["-tiered", "-low", "-medium", "-high", "-max", "-thinking"]
 
     /// Gemini 3.1 Pro is catalogued only as `gemini-3.1-pro-preview`. Antigravity records it under
     /// its product aliases and effort tiers; ccusage's Antigravity adapter maps the same IDs.
     /// Antigravity also records safety-routed Gemini 3.7 Flash turns under `gemini-3.7-flash-safety-le`
     /// while the usage record's model enum ID matches ordinary `gemini-3.7-flash` turns.
+    /// Trial-quota Gemini 4 Argon turns are recorded as `gemini-4-argon-trial`; the list price is the base model's.
+    /// `gemini-3.8-flash-n` carries its own model enum ID (1318), but the language server groups it in
+    /// one model family with `gemini-3.8-flash` (1319, 1320) and `gemini-3.8-flash-tiered` (1322).
     private static let pricingModelAliases = [
         "gemini-pro-default": "gemini-3.1-pro-preview",
         "gemini-pro-agent": "gemini-3.1-pro-preview",
@@ -116,6 +124,8 @@ enum AntigravityLocalReader {
         "gemini-3.1-pro-high": "gemini-3.1-pro-preview",
         "gemini-3.1-pro-low": "gemini-3.1-pro-preview",
         "gemini-3.7-flash-safety-le": "gemini-3.7-flash",
+        "gemini-3.8-flash-n": "gemini-3.8-flash",
+        "gemini-4-argon-trial": "gemini-4-argon",
     ]
 
     /// `gpt-oss-120b` is an open-weight model, so no first-party vendor lists a price for it.

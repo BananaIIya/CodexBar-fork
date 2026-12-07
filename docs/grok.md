@@ -168,6 +168,12 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
      this bounded scan.
    - Aggregates `totalTokensBeforeCompaction`, `contextTokensUsed`, `modelsUsed`,
      and the most recent session timestamp.
+   - When a session also has a per-turn `usage.json`, that file replaces its `signals.json`: each turn is dated by
+     its `endedAt`, contributes its token split and per-model usage, and adds Grok's own recorded `costUsdTicks`
+     (1e-10 USD) as vendor-metered cost. Turns without `costUsdTicks`, and signals-only sessions with tokens, keep
+     their tokens, add no dollars, and are counted as unmetered; that day's recorded cost is then a lower bound.
+     A recorded day whose turns were all zero-token costs $0. Usage & Spend keeps Grok's recorded total when other
+     days are unmetered or zero-token, instead of withholding the whole provider.
 
 ## OAuth credentials
 
@@ -315,15 +321,28 @@ CodexBar aggregates these into a `GrokLocalSessionSummary` (session count, total
 tokens, last session time, primary model, per-day token buckets) and exposes it for
 diagnostics even when the RPC path is unavailable.
 
-The token-history chart lists the observed models for the selected day. These
-rows contain names only: local signals do not provide a per-model token or cost
-split, so the chart keeps the token total at the day level. The same fallback
+Newer Grok CLI builds also write `usage.json` beside `signals.json`, with one record per completed turn:
+
+```json
+{
+  "turns": [{
+    "endedAt": "2026-10-20T10:10:04.547412+00:00",
+    "inputTokens": 1200, "outputTokens": 80, "cachedReadTokens": 900, "totalTokens": 1280,
+    "costUsdTicks": 4200000000,
+    "modelUsage": {"grok-4.7-build-fast": {"totalTokens": 1280, "costUsdTicks": 4200000000}}
+  }]
+}
+```
+
+The token-history chart lists the observed models for the selected day. Sessions read from `signals.json` contain
+names only: those signals do not provide a per-model token or cost split, so the chart keeps the token total at the
+day level. Sessions read from `usage.json` add per-model token and recorded-cost rows. The same fallback
 applies to other providers whose daily history contains names without a breakdown.
 
 Those local daily token buckets also feed the shared Usage & Spend catalog so an
 enabled Grok subscription is counted instead of omitted. SuperGrok/X Premium+
 credits remain a quota window on the usage bar; they are never converted into
-dollars. Local session scans run on the dedicated background usage-scan queue;
+dollars. Dollar amounts come only from the cost Grok records per turn in `usage.json`, never from list prices. Local session scans run on the dedicated background usage-scan queue;
 menu cards and spend views reuse the already-published snapshot instead of
 walking the session directory whenever they render.
 
@@ -339,7 +358,7 @@ JSON and persisted usage snapshots. Its absence in JSON does not establish that
 Usage & Spend lost the in-memory local token history. In Auto mode, an RPC
 `-32601` failure advances to the proxy/web strategy, which scans local sessions
 and attaches the token history to its successful quota snapshot. Local signals
-remain token-only; they do not establish completed-turn counts or dollar spend.
+remain token-only; only per-turn `usage.json` records establish recorded dollar spend.
 
 ## Menu bar appearance
 

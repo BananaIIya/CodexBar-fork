@@ -616,14 +616,27 @@ public struct CostUsageFetcher: Sendable {
         }
         // OpenCode Go shares the app's device-local reader and recorded-cost projection.
         if provider == .opencodego {
-            let home = environment["HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-                ?? FileManager.default.homeDirectoryForCurrentUser
-            return try await CostUsageScanExecutor.run { _ in
-                let usage = try OpenCodeGoLocalUsageReader(homeDirectory: home).fetch(
-                    now: now, historyDays: clampedHistoryDays, calendar: fallbackCalendar)
-                return CostUsageTokenResult(snapshot: usage.toCostUsageTokenSnapshot(
-                    historyDays: clampedHistoryDays, calendar: fallbackCalendar))
-            }
+            return try await CostUsageTokenResult(snapshot: Self.loadOpenCodeGoLocalSnapshot(
+                environment: environment,
+                now: now,
+                historyDays: clampedHistoryDays,
+                options: fallbackOptions))
+        }
+        // Devin's quota API has no token history; its CLI records per-response token metrics locally.
+        if provider == .devin {
+            return try await CostUsageTokenResult(snapshot: Self.loadDevinLocalSnapshot(
+                environment: environment,
+                now: now,
+                historyDays: clampedHistoryDays,
+                options: fallbackOptions))
+        }
+        // Kimi's quota API has no token history; the local client records per-request token components.
+        if provider == .kimi {
+            return try await CostUsageTokenResult(snapshot: Self.loadKimiLocalSnapshot(
+                environment: environment,
+                now: now,
+                historyDays: clampedHistoryDays,
+                options: fallbackOptions))
         }
         // Provider-specific by design: Muse local history has token evidence but no established dollar rates.
         if provider == .muse {

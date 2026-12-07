@@ -11,6 +11,8 @@ OpenCode Go is registered separately from OpenCode as `opencodego`. It supports 
 with five-hour, weekly, and monthly quota windows when reported by the selected source. Local cost history reads
 OpenCode Go assistant records from `~/.local/share/opencode/opencode.db`.
 Both legacy `message`/`part` history and v2 `session_message` history are supported; migrated messages are counted once.
+OpenCode 2.x records `cost: 0` for Go turns, so cost history estimates those rows from their tokens at list price;
+see [cost history](opencode.md) for the pricing rules.
 
 Auto and API sources can reuse the active OpenCode CLI login without another API key. Auto keeps configured API
 keys and usable browser sessions ahead of the CLI login. API mode uses the configured key when present, otherwise

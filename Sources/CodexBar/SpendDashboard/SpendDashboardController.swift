@@ -1343,7 +1343,12 @@ final class SpendDashboardController {
                 guard !Task.isCancelled,
                       generation == self.generation
                 else { return }
-                if cachedRequest.configuration == self.configuration {
+                // Same-owner revision churn during the cached read still describes these sources;
+                // the live load below supersedes it either way.
+                if let configuration = self.configuration,
+                   cachedRequest.configuration == configuration
+                   || Self.onlyRevisionsDiffer(cachedRequest.configuration, configuration)
+                {
                     self.applyCached(request: cachedRequest, result: cachedResult)
                 }
             }
@@ -1471,6 +1476,20 @@ final class SpendDashboardController {
                   let latestConfiguration = self.configuration
             else { return }
             guard request.configuration == latestConfiguration else {
+                guard Self.onlyRevisionsDiffer(request.configuration, latestConfiguration) else {
+                    self.startLoad(configuration: latestConfiguration, phase: .ordinary)
+                    return
+                }
+                // Same-owner revision churn: publish what this load read, then fold in the newer revision.
+                // Discarding it instead never published anything once loads outlived the churn interval
+                // (multi-minute Codex scans), leaving the overview at "Spend unavailable".
+                self.apply(
+                    request: request,
+                    result: result,
+                    invalidatedSourceIDs: invalidatedSourceIDs,
+                    confirmedEmptySourceIDs: request.confirmedEmptySourceIDs)
+                self.configuration = latestConfiguration
+                self.refreshRetainedCodexDisplayNames(latestConfiguration.codexAccountDisplayNames)
                 self.startLoad(configuration: latestConfiguration, phase: .ordinary)
                 return
             }
@@ -1875,6 +1894,14 @@ final class SpendDashboardController {
             lhs.hideNativeCodexCostWhenOpenCodexPresent == rhs.hideNativeCodexCostWhenOpenCodexPresent &&
             lhs.hiddenSourceIDs == rhs.hiddenSourceIDs &&
             lhs.preferredCurrencyCode == rhs.preferredCurrencyCode
+    }
+
+    /// The same sources under the same menu ownership, read at older revisions.
+    private static func onlyRevisionsDiffer(
+        _ lhs: SpendDashboardConfiguration,
+        _ rhs: SpendDashboardConfiguration) -> Bool
+    {
+        self.sameSourceOwnership(lhs, rhs) && lhs.menuOwnershipFingerprint == rhs.menuOwnershipFingerprint
     }
 
     private static func isDisplayOnlyConfigurationChange(

@@ -34,31 +34,35 @@ extension CostUsageStore {
                 from: loaded.snapshot,
                 recorder: recorder,
                 tokenSnapshotsLoaded: loadTokenSnapshots,
-                decodedUsageRows: loaded.rows.rowsByPath),
+                decodedUsageRows: loaded.rows.rowsByPath,
+                decodedDetails: loaded.rows.detailsByPath),
             persistence: CodexPersistenceState(snapshot: loaded.snapshot, rowCounts: loaded.rows.rowCounts))
     }
 
     /// Decodes usage rows as SQLite returns them, so raw payloads never accumulate alongside decoded rows.
+    /// The file details decoded to select readable files are kept, so `decodeCodexCache` never decodes them twice.
     static func readDecodedCodexUsageRows(
         _ database: OpaquePointer,
         files: [CostUsageStoreFile],
         home: String,
-        recorder: CostUsageStoreReadWorkRecorder?) throws -> DecodedCodexUsageRows
+        recorder: CostUsageStoreReadWorkRecorder?,
+        ledgerProjection: CodexRequestLedgerProjection = .full) throws -> DecodedCodexUsageRows
     {
         var decoded = DecodedCodexUsageRows()
         let decoder = JSONDecoder()
+        let detailsDecoder = ledgerProjection.configured(JSONDecoder())
         let rowStrings = CostUsageRowStringPool()
-        let readablePaths = Set(files.compactMap { file -> String? in
+        for file in files {
             guard let data = file.scanState.detailsPayload,
-                  (try? decoder.decode(StoredFileDetails.self, from: data)) != nil
-            else { return nil }
-            return file.path
-        })
+                  let details = try? detailsDecoder.decode(StoredFileDetails.self, from: data)
+            else { continue }
+            decoded.detailsByPath[file.path] = details
+        }
         var decodeAttempts = 0
         defer { recorder?.recordUsageRowDecodes(count: decodeAttempts) }
         try self.forEachUsageRow(database, path: nil, home: home, recorder: recorder, nativeOnly: true) { stored in
             decoded.rowCounts[stored.path, default: 0] += 1
-            guard readablePaths.contains(stored.path) else { return }
+            guard decoded.detailsByPath[stored.path] != nil else { return }
             decodeAttempts += 1
             if var row = try? decoder.decode(CostUsageScanner.CodexUsageRow.self, from: stored.payload) {
                 row.turnID = row.turnID.map(rowStrings.intern)
@@ -316,25 +320,6 @@ extension CostUsageStore {
 // MARK: - Cache conversion
 
 extension CostUsageStore {
-    private struct StoredFileDetails: Codable {
-        var lastTotals: CostUsageCodexTotals?
-        var projectPath: String?
-        var canonicalProjectPath: String?
-        var costCacheComplete: Bool?
-        var session: CostUsageCodexSessionMetadata?
-        var workspaceFingerprint: String?
-        var hasRows: Bool
-        var hasTurnIDs: Bool
-        var hasTokenSnapshots: Bool
-        var hasSeenRawTotals: Bool
-        var divergentTotals: Bool?
-        var interleavedTotals: Bool?
-        var parserRevision: Int?
-        var hasExactUsageRowIndex: Bool?
-        var forkAccountingState: CostUsageScanner.CodexForkAccountingState?
-        var requestLedgerState: CostUsageScanner.CodexRequestLedgerState?
-    }
-
     private struct StoredPriorityState: Codable {
         var turnKeys: [String: String]?
         var turnIDsByDay: [String: [String]]?
@@ -409,11 +394,13 @@ extension CostUsageStore {
         tokenSnapshotsLoaded: Bool = true,
         unloadedTokenSnapshotPathRecorder: ((String) -> Void)? = nil,
         decodedUsageRows: [String: [CostUsageScanner.CodexUsageRow]]? = nil,
+        decodedDetails: [String: StoredFileDetails]? = nil,
         includesRequestLedgerState: Bool = true,
         makeDecoder: () -> JSONDecoder = JSONDecoder.init) -> CostUsageCache
     {
         recorder?.recordCacheConversion()
-        let decoder = makeDecoder()
+        let decoder = (includesRequestLedgerState ? CodexRequestLedgerProjection.full : .omitted)
+            .configured(makeDecoder())
         let rowStrings = CostUsageRowStringPool()
         var cache = CostUsageCache()
         cache.files.reserveCapacity(snapshot.files.count)
@@ -459,9 +446,11 @@ extension CostUsageStore {
             // Source-aware dispatch (#4752 point 1): OpenCode adapter records are not
             // Codex JSONL — they restore through the adapter's own checkpoint payload,
             // never through the Codex details/resume decoders.
+            // Precomputed details are authoritative: a path missing from them did not decode.
             guard !file.belongsToOpenCodeLocalHistory,
-                  let detailsData = file.scanState.detailsPayload,
-                  let details = try? decoder.decode(StoredFileDetails.self, from: detailsData)
+                  let details = decodedDetails.map({ $0[file.path] }) ?? file.scanState.detailsPayload.flatMap({
+                      try? decoder.decode(StoredFileDetails.self, from: $0)
+                  })
             else { continue }
             let aggregates = (aggregatesByPath[file.path] ?? []).map(\.aggregate)
             let rows: [CostUsageScanner.CodexUsageRow]

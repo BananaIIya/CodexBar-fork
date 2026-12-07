@@ -167,6 +167,21 @@ struct OpenCodeGoLocalUsageFetchStrategy: ProviderFetchStrategy {
     let id: String = "opencodego.local"
     let kind: ProviderFetchKind = .localProbe
 
+    /// The menu's cost history projects these daily rows directly, so zero-cost OpenCode 2.x turns carry the
+    /// same token estimates as `codexbar cost`. Quota windows keep the recorded cost.
+    static func loadLocalSnapshot(
+        context: ProviderFetchContext,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        cacheRoot: URL? = nil,
+        now: Date = Date()) throws -> OpenCodeGoUsageSnapshot
+    {
+        try OpenCodeGoLocalUsageReader(homeDirectory: homeDirectory).fetch(
+            now: now,
+            historyDays: context.costUsageHistoryDays,
+            calendar: .current,
+            pricing: .live(environment: context.env, now: now, cacheRoot: cacheRoot))
+    }
+
     typealias LocalSnapshotLoader = @Sendable (ProviderFetchContext) throws -> OpenCodeGoUsageSnapshot
     typealias WebUsageOverlayFetcher = @Sendable (ProviderFetchContext, String) async throws
         -> OpenCodeGoUsageSnapshot?
@@ -194,7 +209,7 @@ struct OpenCodeGoLocalUsageFetchStrategy: ProviderFetchStrategy {
         cookieHeaderResolver: @escaping @Sendable (ProviderFetchContext, Bool) throws -> String =
             OpenCodeGoUsageFetchStrategy.resolveCookieHeader,
         localSnapshotLoader: @escaping LocalSnapshotLoader = { context in
-            try OpenCodeGoLocalUsageReader().fetch(historyDays: context.costUsageHistoryDays)
+            try OpenCodeGoLocalUsageFetchStrategy.loadLocalSnapshot(context: context)
         },
         webUsageOverlayFetcher: @escaping WebUsageOverlayFetcher = Self.liveWebUsageOverlay,
         apiUsageOverlayFetcher: @escaping APIUsageOverlayFetcher = { context, apiKey in

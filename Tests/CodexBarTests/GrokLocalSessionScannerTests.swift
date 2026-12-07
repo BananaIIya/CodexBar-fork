@@ -131,7 +131,7 @@ struct GrokLocalSessionScannerTests {
         #expect(summary.scannedAt == now)
         let day = try #require(GrokLocalSessionScanner.dayKey(for: now, calendar: .current))
         #expect(summary.daily == [GrokLocalDailyBucket(
-            date: day, totalTokens: 100, sessionCount: 1, models: ["example-model"])])
+            date: day, totalTokens: 100, sessionCount: 1, models: ["example-model"], unmeteredTurnCount: 1)])
         #expect(Set(fileManager.visitedNames) == ["project", "session", "unrelated.txt"])
     }
 
@@ -190,6 +190,57 @@ struct GrokLocalSessionScannerTests {
         let snapshot = try #require(remote.toUsageSnapshot().costUsage)
         #expect(snapshot.sessionTokens == 250)
         #expect(snapshot.updatedAt == localScanTime)
+    }
+
+    @Test
+    func `usage refresh summary does not wait behind a long cost scan`() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("grok-queue-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let session = home.appendingPathComponent("sessions/project/session-a")
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        let now = Date()
+        try self.writeSignals(
+            at: session.appendingPathComponent("signals.json"), tokens: 42, model: "example-model", date: now)
+
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let costScan = Task {
+            try await CostUsageScanExecutor.run { _ in
+                started.signal()
+                _ = release.wait(timeout: .now() + 30)
+            }
+        }
+        defer {
+            release.signal()
+            costScan.cancel()
+        }
+        #expect(await Self.wait(for: started, seconds: 10))
+
+        let summary = try await withThrowingTaskGroup(
+            of: GrokLocalSessionSummary?.self,
+            returning: GrokLocalSessionSummary?.self)
+        { group in
+            group.addTask {
+                try await GrokLocalSessionScanner.summarizeOffMainThread(env: ["GROK_HOME": home.path], now: now)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(10))
+                return nil
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { return nil }
+            return first
+        }
+        let finished = try #require(summary)
+        #expect(finished.totalTokens == 42)
+    }
+
+    private static func wait(for semaphore: DispatchSemaphore, seconds: Double) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + seconds) == .success)
+            }
+        }
     }
 
     private func writeSignals(at url: URL, tokens: Int, model: String, date: Date) throws {

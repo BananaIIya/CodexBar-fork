@@ -4,6 +4,8 @@ extension CostUsageStore {
     struct DecodedCodexUsageRows {
         var rowsByPath: [String: [CostUsageScanner.CodexUsageRow]] = [:]
         var rowCounts: [String: Int] = [:]
+        /// Readable files' details, decoded once while selecting which rows to decode.
+        var detailsByPath: [String: StoredFileDetails] = [:]
     }
 
     /// Only the actor can resolve this receipt. It carries no decoded state or SQLite handle.
@@ -187,7 +189,8 @@ extension CostUsageStore {
                 recorder: self.scopedReadWorkRecorderForTesting,
                 tokenSnapshotsLoaded: tokenSnapshotsLoaded,
                 unloadedTokenSnapshotPathRecorder: { unloadedTokenSnapshotPaths.insert($0) },
-                decodedUsageRows: usageRows.rowsByPath),
+                decodedUsageRows: usageRows.rowsByPath,
+                decodedDetails: usageRows.detailsByPath),
             persistence: CodexPersistenceState(
                 snapshot: snapshot,
                 snapshotCounts: tokenSnapshotsLoaded ? nil :

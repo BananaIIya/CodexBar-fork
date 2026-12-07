@@ -14,6 +14,13 @@ public struct CostUsageQuotaResetObservation: Sendable, Equatable {
 extension CostUsageTokenSnapshot {
     struct QuotaResetEvidence {
         let observations: [CostUsageQuotaResetObservation]
+        /// Forecasts observed while a window was running. Until a window's first request the
+        /// service floats `resetsAt` at `capturedAt + duration` on every refresh; such a value moves
+        /// with the clock, so its nominal start is a refresh time rather than a quota boundary.
+        let startedForecasts: [Date]
+        /// Refresh times at which no window was running (the forecast floated a full duration
+        /// ahead). They prove the stretch around them was idle, which is not a quota window.
+        let idleCaptures: [Date]
         let resetInstants: [Date]
         let duration: TimeInterval
         let now: Date
@@ -57,6 +64,12 @@ extension CostUsageTokenSnapshot {
             }
             self.cancelledForecasts = cancelled.sorted()
             self.observedRollovers = rollovers.sorted()
+            let classified = Self.classifyFloatingForecasts(
+                validObservations,
+                duration: duration,
+                tolerance: tolerance)
+            self.startedForecasts = classified.started
+            self.idleCaptures = classified.idleCaptures
             self.resetInstants = resetInstants.filter { $0.timeIntervalSince1970.isFinite && $0 <= now }
             self.duration = duration
             self.now = now
@@ -80,6 +93,31 @@ extension CostUsageTokenSnapshot {
             }
             guard instant <= self.now, !self.isCancelled(instant) else { return false }
             return Self.containsForecast(near: instant, in: self.observedRollovers)
+        }
+
+        /// A refresh captured within the tolerance of a window's first request also reports a
+        /// near-full duration. It is kept as a started forecast when another refresh observed the
+        /// same window running; only forecasts no running window explains count as idle.
+        private static func classifyFloatingForecasts(
+            _ observations: [CostUsageQuotaResetObservation],
+            duration: TimeInterval,
+            tolerance: TimeInterval) -> (started: [Date], idleCaptures: [Date])
+        {
+            guard duration > tolerance else { return (observations.map(\.resetsAt), []) }
+            func floats(_ observation: CostUsageQuotaResetObservation) -> Bool {
+                observation.resetsAt.timeIntervalSince(observation.capturedAt) >= duration - tolerance
+            }
+            let running = observations.filter { !floats($0) }.map(\.resetsAt).sorted()
+            var started: [Date] = []
+            var idle: [Date] = []
+            for observation in observations {
+                if !floats(observation) || Self.containsForecast(near: observation.resetsAt, in: running) {
+                    started.append(observation.resetsAt)
+                } else {
+                    idle.append(observation.capturedAt)
+                }
+            }
+            return (started, idle.sorted())
         }
 
         private static func containsForecast(near instant: Date, in sorted: [Date]) -> Bool {

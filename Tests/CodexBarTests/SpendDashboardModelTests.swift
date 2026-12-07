@@ -83,6 +83,8 @@ struct SpendDashboardModelTests {
             .xai,
             // Antigravity and Muse provide local token history without monetary values.
             .antigravity, .muse, .pi,
+            // Kimi and Devin estimate list prices from local request ledgers.
+            .kimi, .devin,
         ])
     }
 

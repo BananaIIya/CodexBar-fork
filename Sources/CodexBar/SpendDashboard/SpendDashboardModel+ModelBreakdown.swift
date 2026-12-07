@@ -255,6 +255,8 @@ extension SpendDashboardModel {
     }
 
     /// Provider-specific by design: Cursor usage events can omit totalCents without voiding priced rows.
+    /// Grok days without a recorded cost are unmetered usage (signals-only sessions or turns without
+    /// `costUsdTicks`) or zero-token days; neither voids the days that did record a cost.
     static func hasExplicitlyUnpriceableLedgerCost(
         _ provider: UsageProvider,
         _ entry: CostUsageDailyReport.Entry) -> Bool
@@ -262,6 +264,8 @@ extension SpendDashboardModel {
         switch provider {
         case .codex, .cursor:
             self.hasExplicitlyUnpriceableCodexCost(entry)
+        case .grok:
+            entry.costUSD == nil && ((entry.unmeteredRequestCount ?? 0) > 0 || entry.totalTokens == 0)
         default:
             false
         }

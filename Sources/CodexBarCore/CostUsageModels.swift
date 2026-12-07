@@ -197,6 +197,8 @@ public struct CostUsageTokenSnapshot: Sendable, Equatable {
     /// Exact event-time slices for quota-window projection. Empty for legacy/coarse providers.
     public let quotaSlices: [CostUsageTimedEntry]
     public let updatedAt: Date
+    /// Codex account usage outside this Mac's session logs, already included in the window totals.
+    public internal(set) var offDeviceUsage: CodexOffDeviceUsage?
     let quotaProjectionMemo = CostUsageQuotaProjectionMemo()
 
     public init(

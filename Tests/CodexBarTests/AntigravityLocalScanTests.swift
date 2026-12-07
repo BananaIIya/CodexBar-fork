@@ -91,6 +91,17 @@ struct AntigravityLocalScanTests {
     }
 
     @Test
+    func `default limits fit a large history scanned under CPU load`() {
+        let limits = AntigravityLocalReader.Limits()
+        #expect(limits.duration >= 10 * 60)
+        // The app's token-cost refresh deadline is 30 minutes.
+        #expect(limits.duration < 30 * 60)
+        #expect(limits.bytes >= 2 * 1024 * 1024 * 1024)
+        #expect(limits.databaseBytes >= 256 * 1024 * 1024)
+        #expect(limits.rowsPerDatabase >= 50000)
+    }
+
+    @Test
     func `the schema byte allowance applies to each database rather than the whole history`() throws {
         let fixture = try Fixture()
         try fixture.database("session-1", blobs: [Fixture.blob()])
@@ -455,13 +466,15 @@ struct AntigravityLocalScanTests {
     func `JSONL byte and line limits apply before whole file allocation`() async throws {
         let fixture = try Fixture()
         let url = try fixture.jsonl([Fixture.cacheUsage])
+        // A sparse file just over the per-file allowance is rejected from its size, before any read.
+        let oversized = AntigravityLocalReader.Limits().databaseBytes + 1024 * 1024
         let file = try FileHandle(forWritingTo: url)
-        try file.truncate(atOffset: 129 * 1024 * 1024)
+        try file.truncate(atOffset: UInt64(oversized))
         try file.close()
         let report = try fixture.report()
         #expect(report.coverage == .partial)
         #expect(report.statistics.rows == 0)
-        #expect(report.statistics.attemptedBytes == 129 * 1024 * 1024)
+        #expect(report.statistics.attemptedBytes == oversized)
         #expect(try await !fixture.snapshot().historyCoverageIsEstablished)
         try Fixture.cacheUsage.write(to: url, atomically: true, encoding: .utf8)
         var limits = AntigravityLocalReader.Limits()

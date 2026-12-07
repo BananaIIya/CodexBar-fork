@@ -229,7 +229,9 @@ extension UsageStore {
         {
             return self.tokenSnapshotForCurrentProviderConfig(for: provider)?.snapshot
         }
-        return self.accountScopedTokenSnapshot(for: provider)
+        let snapshot = self.accountScopedTokenSnapshot(for: provider)
+        // Provider-specific by design: only Codex has account-wide daily totals that include cloud sessions.
+        return provider == .codex ? self.codexSnapshotIncludingOffDeviceUsage(snapshot) : snapshot
     }
 
     func tokenSnapshotForCurrentProviderConfig(
@@ -731,8 +733,8 @@ extension UsageStore {
     {
         let windowDays = historyDays ?? self.settings.costUsageHistoryDays
         // Provider-specific by design: snapshot-backed spend sources own their live billing
-        // projection. Grok contributes local session tokens only; xAI contributes Management API
-        // daily spend only. Neither converts a quota or prepaid balance into dollars.
+        // projection. Grok contributes local session tokens plus its own recorded per-turn cost; xAI
+        // contributes Management API daily spend only. Neither converts a quota or prepaid balance into dollars.
         let result: CostUsageTokenSnapshot? = switch provider {
         case .openai:
             snapshot?.openAIAPIUsage?.toCostUsageTokenSnapshot()

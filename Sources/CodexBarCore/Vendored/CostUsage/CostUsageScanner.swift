@@ -2189,6 +2189,11 @@ enum CostUsageScanner {
         // Provider-specific by design: Codex JSONL and Claude/Vertex transcripts have distinct parsers and caches.
         switch provider {
         case .codex:
+            // A mirror root has to exist before roots are fingerprinted for its archives to be scanned this refresh.
+            try CodexArchivedRolloutMirror.ensureMirrorRoots(
+                sourceRoots: self.codexSourceSessionsRoots(options: options),
+                cacheRoot: options.cacheRoot,
+                checkCancellation: checkCancellation)
             return try self.loadCodexDaily(
                 range: range,
                 now: now,
@@ -2274,11 +2279,78 @@ enum CostUsageScanner {
     }
 
     static func codexSessionsRoots(options: Options) -> [URL] {
+        let sourceRoots = self.codexSourceSessionsRoots(options: options)
+        return sourceRoots + CodexArchivedRolloutMirror.existingMirrorRoots(
+            for: sourceRoots,
+            cacheRoot: options.cacheRoot)
+    }
+
+    /// Codex-owned roots only. `codexSessionsRoots` adds CodexBar's decoded mirror of `*.jsonl.zst` archives.
+    private static func codexSourceSessionsRoots(options: Options) -> [URL] {
         let root = self.defaultCodexSessionsRoot(options: options)
         if let archived = self.codexArchivedSessionsRoot(sessionsRoot: root) {
             return [root, archived]
         }
         return [root]
+    }
+
+    /// Paged discovery skips the missing-file cleanup that normally removes a plain row after Codex
+    /// archives it. Once the corresponding mirror has been scanned, drop the superseded plain row so
+    /// the same rollout cannot contribute through both paths.
+    private static func dropCodexPlainRowsSupersededByScannedArchives(
+        cache: inout CostUsageCache,
+        inventory: CodexArchivedRolloutMirror.Inventory,
+        processedPaths: Set<String>)
+    {
+        let processedPathKeys = Set(processedPaths.map { Self.codexPathKey(URL(fileURLWithPath: $0)) })
+        guard !processedPathKeys.isEmpty else { return }
+        // A cache-wide re-price processes every archive. Searching all cache keys per archive standardized
+        // archives × files URLs and outlived the refresh timeout, so index the keys once, in iteration order.
+        var cacheKeysByPathKey: [String: [String]]?
+        for root in inventory.roots {
+            for archive in root.archives {
+                guard processedPathKeys.contains(Self.codexPathKey(archive.mirrorURL)) else { continue }
+                let plainURL = URL(fileURLWithPath: String(archive.url.path.dropLast(".zst".count)))
+                let plainPathKey = Self.codexPathKey(plainURL)
+                if cacheKeysByPathKey == nil {
+                    cacheKeysByPathKey = Self.codexCacheKeysByPathKey(cache.files.keys)
+                }
+                guard let staleKey = cacheKeysByPathKey?[plainPathKey]?.first,
+                      let stale = cache.files[staleKey]
+                else { continue }
+                cacheKeysByPathKey?[plainPathKey]?.removeFirst()
+                Self.applyFileDays(cache: &cache, fileDays: stale.days, sign: -1)
+                cache.files.removeValue(forKey: staleKey)
+            }
+        }
+    }
+
+    private static func codexCacheKeysByPathKey(_ keys: some Sequence<String>) -> [String: [String]] {
+        var keysByPathKey: [String: [String]] = [:]
+        for key in keys {
+            keysByPathKey[Self.codexPathKey(URL(fileURLWithPath: key)), default: []].append(key)
+        }
+        return keysByPathKey
+    }
+
+    /// Parent session ids of forks whose baseline is still missing. Archived parents are decoded on demand,
+    /// outside the report window, so these forks can settle like forks with older plain parents.
+    static func codexMissingForkParentIds(cache: CostUsageCache) -> Set<String> {
+        let candidates = Set(cache.files.values.compactMap { usage -> String? in
+            guard let parentId = usage.forkedFromId?.lowercased(), self.isUnresolvedMissingParentFork(usage)
+            else { return nil }
+            return parentId
+        })
+        guard !candidates.isEmpty else { return [] }
+        // Match 0.83.0: an existing file or retained archived accounting can provide a parent baseline.
+        // Archives without a usable cached parent are still decoded on demand.
+        let available = Set(cache.files.compactMap { path, usage -> String? in
+            guard let sessionId = usage.sessionId?.lowercased(), candidates.contains(sessionId),
+                  FileManager.default.fileExists(atPath: path) || usage.codexArchived == true
+            else { return nil }
+            return sessionId
+        })
+        return candidates.subtracting(available)
     }
 
     private static func codexArchivedSessionsRoot(sessionsRoot: URL) -> URL? {
@@ -6176,6 +6248,23 @@ enum CostUsageScanner {
                 maxBytesPerRefresh: options.maxCodexScanBytesPerRefresh,
                 maxDuration: options.maxCodexScanDurationPerRefresh)
             defer { options.codexScanDidYieldBeforeFileAttempt?(scanBudget.yieldedBeforeFileAttempt) }
+            // Archived rollouts are listed only when a refresh runs, and share its budget and cancellation
+            // before files are listed. A mirror root created here (normally by ensureMirrorRoots) joins next time.
+            let archivedRollouts = try CodexArchivedRolloutMirror.prepare(
+                sourceRoots: Self.codexSourceSessionsRoots(options: options),
+                cacheRoot: options.cacheRoot,
+                checkCancellation: checkCancellation)
+            let archiveSync = archivedRollouts.isEmpty ? CodexArchivedRolloutMirror.SyncResult() :
+                try CodexArchivedRolloutMirror.materialize(
+                    archivedRollouts,
+                    modifiedSince: Self.parseDayKey(scanRange.scanSinceKey, calendar: scanRange.calendar),
+                    requiredSessionIds: Self.codexMissingForkParentIds(cache: cache),
+                    budget: scanBudget,
+                    checkCancellation: checkCancellation)
+            let scannedRootPaths = Set(plan.roots.map(\.standardizedFileURL.path))
+            let mirrorsAwaitingRoot = archivedRollouts.roots.contains { root in
+                !root.archives.isEmpty && !scannedRootPaths.contains(root.mirrorRoot.standardizedFileURL.path)
+            }
             var activeLookbackState = Self.codexActiveLookbackState(
                 cache: cache,
                 roots: plan.roots,
@@ -6427,6 +6516,10 @@ enum CostUsageScanner {
                 context: scanContext,
                 cache: &cache,
                 inheritedResolver: inheritedResolver)
+            Self.dropCodexPlainRowsSupersededByScannedArchives(
+                cache: &cache,
+                inventory: archivedRollouts,
+                processedPaths: scanResult.processedPaths)
             filePathsInScan.formUnion(scanResult.scannedPaths.map {
                 Self.codexPathKey(URL(fileURLWithPath: $0))
             })
@@ -6592,11 +6685,33 @@ enum CostUsageScanner {
             cache.codexScanProcessedBytes = scanProgress.processedBytes
             cache.codexScanTotalBytes = scanProgress.totalBytes
             cache.codexScanCompletedFiles = scanProgress.completedFiles
-            cache.codexScanTotalFiles = scanProgress.totalFiles
+            // Deferred or failed archives, and archived parents still needed by forks, are files this scan has
+            // not counted yet. Including them in the total keeps catch-up pending through completion reconciliation.
+            // Keep 0.83.0's last-known accounting when an already counted archive cannot be decoded.
+            // Unknown archives still keep catch-up pending until their contents have actually been scanned.
+            let retainedArchivePaths = Set(cache.files.compactMap { path, usage -> String? in
+                guard usage.codexArchived == true else { return nil }
+                return Self.codexPathKey(URL(fileURLWithPath: path))
+            })
+            let accountedPendingArchives = archivedRollouts.roots.reduce(0) { count, root in
+                count + root.archives.count { archive in
+                    let plain = URL(fileURLWithPath: String(archive.url.path.dropLast(".zst".count)))
+                    return archiveSync.pendingMirrorPaths.contains(archive.mirrorURL.standardizedFileURL.path)
+                        && retainedArchivePaths.contains(Self.codexPathKey(plain))
+                }
+            }
+            let pendingArchiveFiles = archivedRollouts.isEmpty ? 0 :
+                max(0, archiveSync.failed + archiveSync.deferred - accountedPendingArchives)
+                + (mirrorsAwaitingRoot ? archiveSync.materialized : 0)
+                + archivedRollouts.unmirroredArchiveCount(
+                    forSessionIds: Self.codexMissingForkParentIds(cache: cache),
+                    excluding: archiveSync)
+            cache.codexScanTotalFiles = scanProgress.totalFiles + pendingArchiveFiles
             cache.codexSessionDiscovery = fileIndex.persistedState
             let catchUpPending = !canValidateExactInventory
                 || scanProgress.completedFiles < scanProgress.totalFiles
                 || cache.files.values.contains(where: \.hasPendingCodexScanWork)
+                || pendingArchiveFiles > 0
             cache.codexScanCatchUpPending = catchUpPending
             cache.codexPreviousReport = catchUpPending ? previousReport : nil
             if plan.inspectedPriorityTurns {

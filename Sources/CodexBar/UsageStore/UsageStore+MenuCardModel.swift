@@ -38,6 +38,20 @@ enum UsageMenuCardContext {
 }
 
 extension UsageStore {
+    /// The token snapshot a provider's live menu card shows, including its history cost.
+    func liveMenuCardTokenSnapshot(for provider: UsageProvider) -> CostUsageTokenSnapshot? {
+        if let projected = self.tokenSnapshot(
+            fromProviderSnapshot: self.presentationSnapshot(for: provider),
+            provider: provider)
+        {
+            return projected
+        }
+        guard ProviderDescriptorRegistry.descriptor(for: provider).tokenCost.supportsTokenCost,
+              !Self.tokenCostRequiresProviderSnapshot(provider)
+        else { return nil }
+        return self.tokenSnapshot(for: provider)
+    }
+
     func menuCardModel(
         for provider: UsageProvider,
         context: UsageMenuCardContext = .menu,

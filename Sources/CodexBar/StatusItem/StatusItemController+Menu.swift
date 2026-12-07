@@ -562,16 +562,10 @@ extension StatusItemController {
 
         let spendProviders = providerScopes.spend
         let spendModel = self.overviewSpendDashboardModel(providers: spendProviders)
-        let spendProviderCount = self.overviewSpendSubscriptionCount(providers: spendProviders)
-        if spendProviderCount > 0 {
-            let knownCounts = self.overviewSpendKnownSubscriptionCounts(
-                providers: spendProviders,
-                model: spendModel)
-            let spendSummary = OverviewSpendSummary(
-                model: spendModel,
-                providerCount: spendProviderCount,
-                knownCostProviderCount: knownCounts.cost,
-                knownTokenProviderCount: knownCounts.tokens)
+        if let spendSummary = OverviewCardSpendTotal(
+            snapshots: spendProviders.compactMap { self.store.liveMenuCardTokenSnapshot(for: $0) },
+            preferredCurrencyCode: self.settings.preferredCurrencyCode)
+        {
             let summaryItem = self.makeMenuCardItem(
                 OverviewSpendSummaryCardView(
                     summary: spendSummary,
@@ -580,14 +574,7 @@ extension StatusItemController {
                 id: "overviewSpendSummary",
                 width: menuWidth,
                 heightCacheScope: "overviewSpendSummary",
-                heightCacheFingerprint: [
-                    spendSummary.primarySpendText,
-                    spendSummary.providerCoverageText,
-                    spendSummary.tokenText ?? "",
-                    spendSummary.historyCoverageText,
-                    spendSummary.pricingCoverageText,
-                    spendSummary.provenanceText,
-                ].joined(separator: "|"))
+                heightCacheFingerprint: "\(spendSummary.costText)|\(spendSummary.tokenText ?? "")")
             menu.addItem(summaryItem)
             if let shareItem = self.makeOverviewShareStatsMenuItem(model: spendModel) {
                 menu.addItem(shareItem)

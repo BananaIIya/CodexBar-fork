@@ -50,4 +50,17 @@ enum CursorOverviewProofFixture {
             knownTokenProviderCount: counts.tokens)
         return (model, summary, counts)
     }
+
+    /// The overview card total for a model's first currency group, as one provider card.
+    static func cardTotal(_ model: SpendDashboardModel) -> OverviewCardSpendTotal? {
+        OverviewCardSpendTotal(
+            snapshots: [CostUsageTokenSnapshot(
+                sessionTokens: nil,
+                sessionCostUSD: nil,
+                last30DaysTokens: model.groups.first?.totalTokens,
+                last30DaysCostUSD: model.groups.first?.totalCost,
+                daily: [],
+                updatedAt: self.now)],
+            preferredCurrencyCode: "USD")
+    }
 }

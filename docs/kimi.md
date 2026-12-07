@@ -24,10 +24,34 @@ Code subscription credentials.
 - Detects the installed Kimi CLI version, including standalone installs outside the GUI app PATH
 - Enriches Code API/CLI usage with the monthly membership pool when a web session is available
 - Automatic menu-bar usage prioritizes an exhausted monthly Total usage pool over reset Code windows; explicit window selections remain authoritative
+- Monthly-only accounts show Total usage in the menu-bar percentage, icon, and provider switcher. Total usage is also independently selectable in the menu-bar percentage picker.
 - When a known monthly Total usage pool is exhausted, the menu card marks shorter Code windows as blocked by the monthly limit and omits their pace forecasts. Raw API percentages and explicit menu-bar selections remain available; unknown or expired monthly limits do not block the card.
 - API-key, Kimi Code CLI, automatic cookie, and manual cookie authentication methods
 - Multiple labeled web accounts through the shared token-account editor
 - Automatic refresh countdown
+
+## Token history and cost estimates
+
+Kimi quota responses contain percentages, not historical tokens or a monetary balance. CodexBar reads
+the current Kimi Code client's `~/.kimi-code/sessions/**/wire.jsonl` request ledger for local token
+history. `KIMI_CODE_HOME` selects an alternate client home. Input, output, cache reads, and cache
+creation are counted once per `usage.record`; message/context copies and session rollups are ignored.
+This history covers recorded local Kimi Code requests, not all usage on the Kimi website or other devices.
+
+Enable cost usage in Settings to show this history, or use `codexbar cost --provider kimi`.
+Dollar estimates prefer an explicit [custom-pricing.json](model-pricing.md#custom-pricing-overlay) entry,
+then an exact positive model price in the cached `kimi-for-coding` catalog. Subscription catalog entries
+with all-zero prices are not token tariffs; an explicitly configured zero remains a free rate.
+For `kimi-for-coding` (currently [K2.8 Preview](https://www.kimi.com/help/kimi-code/models)) and
+`kimi-k2.8-preview`, the fallback is the disclosed
+[B.AI reference tariff](https://docs-develop.b.ai/llmservice/models/kimi-k2.8-preview/), checked November 2,
+2026: $1 input, $4 output, $0.25 cache read, and $1 cache write per million tokens. The cost hints identify
+this third-party reference; it is not an official Kimi subscription price. Other models without prices
+remain unavailable.
+Use keys such as `kimi-for-coding/kimi-for-coding` for the recorded `kimi-code/kimi-for-coding` model.
+Prices use USD per million tokens, and cache rates must be supplied when those tokens are present.
+These amounts estimate API value; they do not represent subscription charges. Quota percentages are
+never converted into dollars.
 
 ## Setup
 

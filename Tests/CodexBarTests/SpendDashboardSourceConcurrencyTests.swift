@@ -1129,3 +1129,115 @@ private final class SpendDashboardResultBatchGate {
 private final class SpendDashboardControllerBox {
     var controller: SpendDashboardController?
 }
+
+extension SpendDashboardSourceConcurrencyTests {
+    @Test
+    func `ordinary load publishes its result through same owner revision churn`() async throws {
+        let loaderGate = SpendDashboardResultBatchGate()
+        defer { loaderGate.close() }
+        let initial = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [UsageProvider.codex.rawValue],
+            codexAccountIdentities: ["same"],
+            sourceRevisions: ["first"])
+        let replacement = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [UsageProvider.codex.rawValue],
+            codexAccountIdentities: ["same"],
+            sourceRevisions: ["second"])
+        let controllerBox = SpendDashboardControllerBox()
+        let controller = SpendDashboardController(
+            requestBuilder: { mode in
+                SpendDashboardLoadRequest(
+                    configuration: controllerBox.controller?.configuration ?? initial,
+                    capturedInputs: [],
+                    unavailableSourceIDs: [],
+                    codexRequests: [],
+                    now: Date(timeIntervalSince1970: 1_784_179_200),
+                    force: mode.forcesLoader)
+            },
+            loader: { request in await loaderGate.load(request) })
+        controllerBox.controller = controller
+
+        controller.update(configuration: initial)
+        try await loaderGate.waitForPendingCount(1)
+        controller.update(configuration: replacement)
+        loaderGate.resume(
+            result: SpendDashboardLoadResult(
+                inputs: [Self.input(provider: .codex, cost: 7)],
+                failedSourceIDs: []))
+
+        // Slow scans see churn on every pass, so a pass must publish before folding in the newer revision.
+        try await loaderGate.waitForPendingCount(1)
+        #expect(controller.model.groups.first?.totalCost == 7)
+        #expect(controller.isRefreshing)
+        #expect(controller.configuration == replacement)
+        #expect(controller.publication.configuration == replacement)
+
+        loaderGate.resume(
+            result: SpendDashboardLoadResult(
+                inputs: [Self.input(provider: .codex, cost: 9)],
+                failedSourceIDs: []))
+        try await Self.waitUntil { !controller.isRefreshing }
+        #expect(controller.model.groups.first?.totalCost == 9)
+        #expect(controller.configuration == replacement)
+    }
+
+    @Test
+    func `cached prefill publishes through same owner revision churn`() async throws {
+        let cachedGate = SpendDashboardResultBatchGate()
+        defer { cachedGate.close() }
+        let loaderGate = SpendDashboardResultBatchGate()
+        defer { loaderGate.close() }
+        let initial = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [UsageProvider.codex.rawValue],
+            codexAccountIdentities: ["same|owner-same"],
+            sourceRevisions: ["first"])
+        let replacement = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [UsageProvider.codex.rawValue],
+            codexAccountIdentities: ["same|owner-same"],
+            sourceRevisions: ["second"])
+        let controllerBox = SpendDashboardControllerBox()
+        let controller = SpendDashboardController(
+            requestBuilder: { mode in
+                SpendDashboardLoadRequest(
+                    configuration: controllerBox.controller?.configuration ?? initial,
+                    capturedInputs: [],
+                    unavailableSourceIDs: [],
+                    codexRequests: [Self.scanRequest(id: "same", displayName: "Codex")],
+                    now: Date(timeIntervalSince1970: 1_784_179_200),
+                    force: mode.forcesLoader)
+            },
+            cachedLoader: { request in await cachedGate.load(request) },
+            loader: { request in await loaderGate.load(request) })
+        controllerBox.controller = controller
+
+        controller.update(configuration: initial)
+        try await cachedGate.waitForPendingCount(1)
+        controller.update(configuration: replacement)
+        cachedGate.resume(
+            result: SpendDashboardLoadResult(
+                inputs: [Self.input(id: "codex:same", cost: 3)],
+                failedSourceIDs: []))
+
+        try await loaderGate.waitForPendingCount(1)
+        #expect(controller.model.groups.first?.totalCost == 3)
+        #expect(controller.isRefreshing)
+
+        loaderGate.resume(
+            result: SpendDashboardLoadResult(
+                inputs: [Self.input(id: "codex:same", cost: 12)],
+                failedSourceIDs: []))
+        try await Self.waitUntil { !controller.isRefreshing || loaderGate.pendingCount > 0 }
+        if loaderGate.pendingCount > 0 {
+            loaderGate.resume(
+                result: SpendDashboardLoadResult(
+                    inputs: [Self.input(id: "codex:same", cost: 12)],
+                    failedSourceIDs: []))
+        }
+        try await Self.waitUntil { !controller.isRefreshing }
+        #expect(controller.model.groups.first?.totalCost == 12)
+    }
+}

@@ -52,6 +52,9 @@ public enum KimiProviderDescriptor {
     static func makeDescriptor() -> ProviderDescriptor {
         ProviderDescriptor(
             id: .kimi,
+            menuBarMetrics: ProviderMenuBarMetricCapabilities(
+                supported: [.automatic, .primary, .secondary],
+                namedExtras: ["kimi-monthly": "Total usage"]),
             settingsSection: .init(
                 KimiProviderSettingsKey.self,
                 cookieSettings: {
@@ -94,8 +97,14 @@ public enum KimiProviderDescriptor {
                     ProviderColor(hex: 0xFFFFFF),
                 ]),
             tokenCost: ProviderTokenCostConfig(
-                supportsTokenCost: false,
-                noDataMessage: { "Kimi Code cost summary is not supported." }),
+                supportsTokenCost: true,
+                noDataMessage: { "No readable Kimi Code session token history found." },
+                menuHintLines: [
+                    .literal("K2.8 estimates use B.AI reference prices · not subscription charges"),
+                ],
+                supportsTokenSnapshot: true,
+                showsHintInProviderDetails: true,
+                estimateDisclaimer: "Local token estimate · K2.8 uses B.AI reference prices"),
             pace: ProviderPaceCapability(
                 resetWindowPace: .windowDuration(minutes: self.weeklyWindowMinutes),
                 primary: .exact(kind: .weekly, minutes: self.weeklyWindowMinutes),
@@ -104,6 +113,11 @@ public enum KimiProviderDescriptor {
                 sessionPaceWindowRule: .windowDuration(minutes: self.sessionWindowMinutes)),
             presentation: ProviderUsagePresentation(
                 extraRateWindowSelector: { $0.extraRateWindows ?? [] },
+                iconWindowResolver: { context in
+                    ProviderUsageWindowPair(
+                        primary: context.snapshot.primary ?? Self.monthlyWindow(in: context.snapshot),
+                        secondary: context.snapshot.secondary)
+                },
                 semanticWindowResolver: { snapshot in
                     let candidates = [snapshot.primary, snapshot.secondary, snapshot.tertiary]
                         + (snapshot.extraRateWindows ?? []).map(\.window)
@@ -116,8 +130,10 @@ public enum KimiProviderDescriptor {
                 primarySemanticWindow: .weekly,
                 secondarySemanticWindow: .session,
                 menuBarWindowResolver: self.menuBarWindow,
+                switcherUsedPercentFallback: { Self.monthlyWindow(in: $0)?.usedPercent },
                 widgetRowLimitResolver: { _, _ in 3 },
                 menuCard: ProviderMenuCardPresentation(
+                    supportsInlineTokenCostDashboard: true,
                     resetWindowUsesWeeklyPace: true,
                     blockingQuota: ("kimi-monthly", "Blocked by monthly limit"))),
             fetchPlan: ProviderFetchPlan(
@@ -127,6 +143,7 @@ public enum KimiProviderDescriptor {
                 name: "kimi",
                 aliases: ["kimi-ai"],
                 versionDetector: { _ in ProviderVersionDetector.kimiVersion() },
+                supportsCostCommand: true,
                 browserSupportExemption: { sourceMode, environment, settings in
                     if settings?.kimi?.cookieSource == .manual { return true }
                     guard sourceMode == .auto else { return false }
@@ -142,11 +159,16 @@ public enum KimiProviderDescriptor {
         context: ProviderMenuBarWindowContext) -> ProviderMenuBarWindowResolution
     {
         guard context.metric == .automatic else { return .unhandled }
-        let monthly = context.snapshot.extraRateWindows?.first { $0.id == "kimi-monthly" && $0.usageKnown }?.window
+        let monthly = Self.monthlyWindow(in: context.snapshot)
         return .resolved(
             ProviderUsagePresentation.exhausted(monthly, context.snapshot.primary, context.snapshot.secondary)
                 ?? context.snapshot.secondary
-                ?? context.snapshot.primary)
+                ?? context.snapshot.primary
+                ?? monthly)
+    }
+
+    private static func monthlyWindow(in snapshot: UsageSnapshot) -> RateWindow? {
+        snapshot.extraRateWindows?.first { $0.id == "kimi-monthly" && $0.usageKnown }?.window
     }
 
     private static func resolveStrategies(context: ProviderFetchContext) async -> [any ProviderFetchStrategy] {

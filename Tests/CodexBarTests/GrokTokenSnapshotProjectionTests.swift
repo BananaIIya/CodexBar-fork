@@ -81,6 +81,41 @@ struct GrokTokenSnapshotProjectionTests {
     }
 
     @Test
+    func `grok projection sums recorded cost for the narrower window only`() throws {
+        let calendar = Calendar.current
+        let now = Date(timeIntervalSince1970: 1_787_079_600)
+        let recent = try #require(calendar.date(byAdding: .day, value: -2, to: now))
+        let older = try #require(calendar.date(byAdding: .day, value: -12, to: now))
+        let daily = [
+            Self.entry(date: Self.dayKey(older, calendar: calendar), tokens: 90, costUSD: 9),
+            Self.entry(date: Self.dayKey(recent, calendar: calendar), tokens: 40, costUSD: 4),
+            Self.entry(date: Self.dayKey(now, calendar: calendar), tokens: 10, costUSD: 1),
+        ]
+        let published = CostUsageTokenSnapshot(
+            sessionTokens: 10,
+            sessionCostUSD: 1,
+            last30DaysTokens: 140,
+            last30DaysCostUSD: 14,
+            historyDays: 30,
+            meteredCostUSD: 14,
+            costProvenance: .vendorMetered,
+            daily: daily,
+            updatedAt: now)
+        let store = Self.makeStore(environment: [:])
+        let providerSnapshot = UsageSnapshot(primary: nil, secondary: nil, costUsage: published, updatedAt: now)
+
+        let projected = try #require(store.tokenSnapshot(
+            fromProviderSnapshot: providerSnapshot,
+            provider: .grok,
+            historyDays: 7))
+
+        #expect(projected.last30DaysCostUSD == 5)
+        #expect(projected.meteredCostUSD == 5)
+        #expect(projected.costProvenance == .vendorMetered)
+        #expect(projected.sessionCostUSD == 1)
+    }
+
+    @Test
     func `missing grok billing reuses only its already published fallback`() {
         let now = Date(timeIntervalSince1970: 1_787_079_600)
         let published = Self.snapshot(
@@ -190,14 +225,14 @@ struct GrokTokenSnapshotProjectionTests {
             updatedAt: updatedAt)
     }
 
-    private static func entry(date: String, tokens: Int) -> CostUsageDailyReport.Entry {
+    private static func entry(date: String, tokens: Int, costUSD: Double? = nil) -> CostUsageDailyReport.Entry {
         CostUsageDailyReport.Entry(
             date: date,
             inputTokens: nil,
             outputTokens: nil,
             totalTokens: tokens,
             requestCount: 1,
-            costUSD: nil,
+            costUSD: costUSD,
             modelsUsed: ["grok-4.6"],
             modelBreakdowns: nil)
     }

@@ -31,18 +31,22 @@ extension AntigravityLocalReader {
         }
     }
 
+    /// Any exhausted limit discards the whole scan, so the defaults leave room for long-lived histories. One active
+    /// conversation reached 67 MB on disk and about 5,000 rows, and a 146-database history held about 500 MB of
+    /// payload. The duration is wall time on a shared scan queue: under sustained CPU load a 30-second budget stopped
+    /// every scan partway through. It stays well inside the token-cost refresh deadline.
     struct Limits: Sendable {
         var databases = 500
         var directoryEntries = 10000
-        var rowsPerDatabase = 10000
-        var rows = 100_000
+        var rowsPerDatabase = 50000
+        var rows = 500_000
         var blobBytes = 16 * 1024 * 1024
-        var databaseBytes = 64 * 1024 * 1024
-        var bytes = 512 * 1024 * 1024
+        var databaseBytes = 256 * 1024 * 1024
+        var bytes = 2 * 1024 * 1024 * 1024
         var schemaEntries = 128
         var schemaColumns = 64
         var schemaBytes = 64 * 1024
-        var duration: TimeInterval = 30
+        var duration: TimeInterval = 10 * 60
     }
 
     struct Statistics: Sendable {

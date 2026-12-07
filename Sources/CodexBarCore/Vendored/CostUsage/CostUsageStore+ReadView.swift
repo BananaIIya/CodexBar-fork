@@ -307,7 +307,9 @@ extension CostUsageStore {
                         database,
                         files: snapshot.files,
                         home: self.home,
-                        recorder: recorder)
+                        recorder: recorder,
+                        // Reports read only turn performance from the scanner's request ledger.
+                        ledgerProjection: .turnPerformance)
                     : nil
                 let retryPresence = try Self.readRetryBufferPresence(database, home: self.home, recorder: recorder)
                 #if DEBUG
@@ -336,6 +338,7 @@ extension CostUsageStore {
                 recorder: recorder,
                 retryPresence: retryPresence,
                 decodedUsageRows: usageRows?.rowsByPath,
+                decodedDetails: usageRows?.detailsByPath,
                 // Only scanner reconciliation and report turn performance read the request ledger.
                 includesRequestLedgerState: purpose == .report)
             let persistence = CodexPersistenceState(snapshot: snapshot, rowCounts: usageRows?.rowCounts)

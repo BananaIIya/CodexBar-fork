@@ -122,6 +122,9 @@ actor CostUsageStore {
         parserHash: CodexParserHash.value)
     static let cacheGeneration = "sqlite:\(CostUsageStore.schemaVersion)"
     static let compatiblePredecessorParserHashes: Set<String> = [
+        "6b42e42bafad1922", // Official 0.83.0 accounting remains compatible with decoded archive roots.
+        "634d9513ef18c251", // Preserve the existing custom archive-reader cache and native checkpoints.
+        "ccba4a95fd3796e6", // Preserve the original archive-reader branch cache.
         "f98b2d0afc00443c", // Identified pricing export preserves revision-14 rows and corrected report totals.
         "0ef5e15cc00e8e25", // Revision 14 refreshes resumed tiers without changing stored token rows.
         "5a57546c60494379", // Home-scoped main before archived-row retention; rows and checkpoints are unchanged.

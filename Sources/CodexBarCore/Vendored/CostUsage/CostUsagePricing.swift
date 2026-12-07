@@ -449,6 +449,11 @@ enum CostUsagePricing {
     ]
     private static let claudeModelsDevProviderID = "anthropic"
 
+    /// Claude models billed exactly like another model; usage keeps its own model name.
+    static let claudePricingAliases: [String: String] = [
+        "claude-mythos-5-2": "claude-fable-5-2",
+    ]
+
     /// Returns the provider/model identities that may price a Codex model. Keep this mapping
     /// shared by direct lookup and unknown-price refresh so a newly downloaded catalog is checked
     /// under the same identity that was used to resolve the model.
@@ -751,9 +756,13 @@ enum CostUsagePricing {
             cacheCreation: cacheCreationInputTokens,
             cacheCreation1h: cacheCreationInputTokens1h,
             output: outputTokens)
-        let key = self.normalizeClaudeModel(model)
-        return self.claudeCostUSD(normalizedModel: key, tokens: tokens, pricingDate: pricingDate) {
-            self.claudeModelsDevLookup(model: model, catalog: modelsDevCatalog, cacheRoot: modelsDevCacheRoot)
+        let normalized = self.normalizeClaudeModel(model)
+        let alias = self.claudePricingAliases[normalized]
+        return self.claudeCostUSD(normalizedModel: alias ?? normalized, tokens: tokens, pricingDate: pricingDate) {
+            self.claudeModelsDevLookup(
+                model: alias ?? model,
+                catalog: modelsDevCatalog,
+                cacheRoot: modelsDevCacheRoot)
         }
     }
 
@@ -949,9 +958,14 @@ extension CostUsagePricing {
                 else { return nil }
                 return CostUsagePricing.claudeCostUSD(pricing: lookup.pricing, tokens: tokens)
             }
-            let key = self.normalize(model)
-            return CostUsagePricing.claudeCostUSD(normalizedModel: key, tokens: tokens, pricingDate: pricingDate) {
-                self.lookup(model)
+            let normalized = self.normalize(model)
+            let alias = CostUsagePricing.claudePricingAliases[normalized]
+            return CostUsagePricing.claudeCostUSD(
+                normalizedModel: alias ?? normalized,
+                tokens: tokens,
+                pricingDate: pricingDate)
+            {
+                self.lookup(alias ?? model)
             }
         }
     }

@@ -954,6 +954,9 @@ extension CostUsageStoreTests {
 
 extension CostUsageStoreTests {
     private static let testedPredecessorParserHashes = [
+        "6b42e42bafad1922", // Official 0.83.0 accounting remains compatible with decoded archive roots.
+        "634d9513ef18c251", // Preserve the existing custom archive-reader cache and native checkpoints.
+        "ccba4a95fd3796e6", // Preserve the original archive-reader branch cache.
         "f98b2d0afc00443c", // Corrected revision-14 reports survive the identified-pricing export change.
         "0ef5e15cc00e8e25", // Current main before resumed-tier and Fast pricing correction.
         "5a57546c60494379", // Home-scoped main before archived-row retention.

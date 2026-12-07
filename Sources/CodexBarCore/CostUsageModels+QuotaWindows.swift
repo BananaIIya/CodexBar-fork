@@ -18,7 +18,8 @@ extension CostUsageTokenSnapshot {
     /// so an official rollover and a later banked reset on the same day become two windows instead
     /// of one 7-day block. Gaps larger than one quota week between those observed resets are filled
     /// with nominal weekly boundaries. `observedResetInstants` are known start times such as a
-    /// redeemed reset-credit `redeemedAt`.
+    /// redeemed reset-credit `redeemedAt`. A window only starts at its first request, so the idle
+    /// stretch after a reset is skipped instead of listed (and counted) as a window of its own.
     public func quotaWeekSummaries(
         resetAt: Date?,
         windowMinutes: Int? = nil,
@@ -51,15 +52,16 @@ extension CostUsageTokenSnapshot {
         let projectionDays = self.memoizedQuotaProjectionDays(calendar: calendar)
 
         let count = max(1, min(weekCount, 8))
-        let boundaries = Self.quotaWeekBoundaries(
+        let plan = Self.quotaWeekBoundaries(
             currentEnd: currentEnd,
-            observed: (observedNextResets + evidence.observations.map(\.resetsAt), evidence),
+            observed: (observedNextResets + evidence.startedForecasts, evidence),
             weekCount: count,
             now: now,
             stride: QuotaWeekStride(
                 duration: duration,
                 calendar: calendar,
                 usesCalendarFallback: false))
+        let boundaries = plan.dates
         var weeks: [CostUsageQuotaWeek] = []
         weeks.reserveCapacity(count)
         var offset = 0
@@ -68,13 +70,19 @@ extension CostUsageTokenSnapshot {
             let end = boundaries[endIndex]
             let start = boundaries[endIndex - 1]
             endIndex -= 1
+            // The idle stretch between a reset and the next first request is not a quota window.
+            if plan.idleGapStarts[end] == start {
+                continue
+            }
             // A window that starts before scanned history would report a truncated slice as a
             // complete older week. Keep the current window (it is the live quota) and drop the rest.
             if offset > 0, start < historyStart {
                 break
             }
+            // `resetsAt` carries a few seconds of jitter, so the request that opened a window can be
+            // logged just before its nominal start. The idle stretch before it holds nothing else.
             let projection = Self.projectQuotaWindow(
-                start: start,
+                start: plan.idleGapStarts[start] ?? start,
                 end: end,
                 days: projectionDays)
             weeks.append(CostUsageQuotaWeek(
@@ -117,6 +125,9 @@ extension CostUsageTokenSnapshot {
     /// Reconstructs quota-window edges from the live next reset plus any previously observed
     /// Weekly `resetsAt` values or known reset instants. Future observed next-reset values
     /// contribute their nominal window start, but are not treated as reset instants until elapsed.
+    /// Forecasts captured before a window's first request float with the clock and add no edge.
+    /// An idle stretch before a window's first request stays an interval of its own here;
+    /// `quotaWeekSummaries` folds it into the following window.
     public static func quotaWeekBoundaries(
         liveNextReset: Date?,
         observedNextResets: [Date],
@@ -141,13 +152,20 @@ extension CostUsageTokenSnapshot {
             calendar: calendar)
         return self.quotaWeekBoundaries(
             currentEnd: currentEnd,
-            observed: (observedNextResets + evidence.observations.map(\.resetsAt), evidence),
+            observed: (observedNextResets + evidence.startedForecasts, evidence),
             weekCount: max(1, min(weekCount, 8)),
             now: now,
             stride: QuotaWeekStride(
                 duration: duration,
                 calendar: calendar,
-                usesCalendarFallback: liveNextReset == nil))
+                usesCalendarFallback: liveNextReset == nil)).dates
+    }
+
+    struct QuotaWeekBoundaryPlan {
+        var dates: [Date]
+        /// Keyed by the start of a window whose first request ended an idle stretch; the value is
+        /// where that stretch began (a reset, or the first refresh that saw no window running).
+        var idleGapStarts: [Date: Date]
     }
 
     private struct QuotaWeekStride {
@@ -169,7 +187,7 @@ extension CostUsageTokenSnapshot {
         observed: (nextResets: [Date], evidence: QuotaResetEvidence),
         weekCount: Int,
         now: Date,
-        stride: QuotaWeekStride) -> [Date]
+        stride: QuotaWeekStride) -> QuotaWeekBoundaryPlan
     {
         var dates: [Date] = [
             currentEnd,
@@ -212,7 +230,72 @@ extension CostUsageTokenSnapshot {
         // Exact redeemed instants must survive forecast jitter de-duplication, including
         // multiple real resets less than two minutes apart.
         unique.append(contentsOf: observed.evidence.resetInstants.filter { $0 >= earliestNeeded && $0 < currentEnd })
-        return Array(Set(unique)).sorted()
+        return self.markingIdleGaps(
+            Array(Set(unique)).sorted(),
+            evidence: observed.evidence,
+            edges: (
+                starts: [stride.step(from: currentEnd, weeks: -1)]
+                    + observed.nextResets.map { stride.step(from: $0, weeks: -1) },
+                ends: Array(elapsedForecasts) + observed.evidence.resetInstants),
+            weekCount: weekCount,
+            stride: stride)
+    }
+
+    /// After a reset the service runs no window until the next request, which opens a full week.
+    /// That idle stretch is not a quota window: without this, the first request (logged up to a
+    /// few seconds before its `resetsAt`-derived start) shows up as a minutes-long previous window.
+    /// A stretch is only recognized from evidence of idleness: it begins at a redeemed reset, or a
+    /// refresh observed no running window. An elapsed forecast followed by a later start with no
+    /// such evidence may hide an unreported banked reset, so it stays a window of its own.
+    private static func markingIdleGaps(
+        _ sortedDates: [Date],
+        evidence: QuotaResetEvidence,
+        edges: (starts: [Date], ends: [Date]),
+        weekCount: Int,
+        stride: QuotaWeekStride) -> QuotaWeekBoundaryPlan
+    {
+        let tolerance = self.quotaWeekBoundaryTolerance
+        let windowStarts = edges.starts
+        let windowEnds = edges.ends
+        func isNear(_ date: Date, _ candidates: [Date]) -> Bool {
+            candidates.contains { abs($0.timeIntervalSince(date)) < tolerance }
+        }
+        /// Only a first request ends an idle stretch. An edge that is also a reset or rollover
+        /// means something other than usage happened there.
+        func opensWindow(_ date: Date) -> Bool {
+            isNear(date, windowStarts) && !isNear(date, windowEnds)
+        }
+        var dates = sortedDates
+        var gaps: [Date: Date] = [:]
+        // A redeemed reset is reported exactly, so nothing runs between it and the next start.
+        for (start, end) in zip(dates, dates.dropFirst())
+            where evidence.resetInstants.contains(start) && opensWindow(end)
+            && end.timeIntervalSince(start) < stride.duration - tolerance
+        {
+            gaps[end] = start
+        }
+        for capture in evidence.idleCaptures {
+            guard let index = dates.lastIndex(where: { $0 <= capture }), index + 1 < dates.count else { continue }
+            let previous = dates[index]
+            let next = dates[index + 1]
+            guard gaps[next] == nil, opensWindow(next) else { continue }
+            if isNear(previous, windowEnds), !isNear(previous, windowStarts) {
+                gaps[next] = previous
+            } else {
+                // The window before this refresh ended at a reset nobody reported. The first idle
+                // refresh is the latest instant that reset can have happened.
+                dates.insert(capture, at: index + 1)
+                gaps[next] = capture
+            }
+        }
+        var previousCount = -1
+        while dates.count - 1 - gaps.count < weekCount, stride.duration > 0, dates.count != previousCount,
+              let oldest = dates.first
+        {
+            previousCount = dates.count
+            dates.insert(stride.step(from: oldest, weeks: -1), at: 0)
+        }
+        return QuotaWeekBoundaryPlan(dates: dates, idleGapStarts: gaps)
     }
 
     /// Insert nominal weekly ticks inside gaps larger than one quota week, so a 30-day hole

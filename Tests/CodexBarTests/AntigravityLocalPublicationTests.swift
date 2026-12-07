@@ -32,7 +32,8 @@ struct AntigravityLocalPublicationTests {
         case "over-budget":
             let url = try next.jsonl([Fixture.cacheUsage])
             let handle = try FileHandle(forWritingTo: url)
-            try handle.truncate(atOffset: 129 * 1024 * 1024)
+            // Just over the per-file allowance, so the reader rejects it from its size before any read.
+            try handle.truncate(atOffset: UInt64(AntigravityLocalReader.Limits().databaseBytes + 1024 * 1024))
             try handle.close()
         default: break
         }

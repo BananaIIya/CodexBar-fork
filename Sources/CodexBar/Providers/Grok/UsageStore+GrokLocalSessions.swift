@@ -23,20 +23,26 @@ extension UsageStore {
         guard !daily.isEmpty else { return nil }
         let tokens = daily.compactMap(\.totalTokens)
         let requests = daily.compactMap(\.requestCount)
+        // Recorded Grok cost is per day, so a narrower window sums only its own days.
+        let costs = daily.compactMap(\.costUSD)
+        let windowCost = costs.isEmpty ? nil : costs.reduce(0, +)
 
         return CostUsageTokenSnapshot(
             sessionTokens: published.sessionTokens,
             sessionCostUSD: published.sessionCostUSD,
             sessionRequests: published.sessionRequests,
             last30DaysTokens: tokens.isEmpty ? nil : tokens.reduce(0, +),
-            last30DaysCostUSD: published.last30DaysCostUSD,
+            last30DaysCostUSD: windowCost,
             last30DaysRequests: requests.isEmpty ? nil : requests.reduce(0, +),
             currencyCode: published.currencyCode,
             historyDays: days,
             historyCoverageIsEstablished: published.historyCoverageIsEstablished,
             historyLabel: published.historyLabel,
-            meteredCostUSD: published.meteredCostUSD,
-            costProvenance: published.costProvenance,
+            meteredCostUSD: published.meteredCostUSD == nil ? nil : windowCost,
+            costProvenance: CostProvenance.forWindow(
+                snapshot: published.costProvenance,
+                hasWindowCosts: windowCost != nil,
+                includesMetered: published.meteredCostUSD != nil && windowCost != nil),
             credentialScopeFingerprint: published.credentialScopeFingerprint,
             daily: daily,
             projects: published.projects,

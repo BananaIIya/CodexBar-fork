@@ -135,7 +135,8 @@ final class MenuLayoutScreenshotRenderTests: XCTestCase {
             try CursorOverviewProofFixture.eventJSON.write(
                 to: directory.appendingPathComponent("input.json"), atomically: true, encoding: .utf8)
             for dark in [false, true] {
-                let view = AnyView(OverviewSpendSummaryCardView(summary: fixture.summary, days: 30, width: 310)
+                let cardTotal = try XCTUnwrap(CursorOverviewProofFixture.cardTotal(fixture.model))
+                let view = AnyView(OverviewSpendSummaryCardView(summary: cardTotal, days: 30, width: 310)
                     .environment(\.locale, Locale(identifier: "en_US_POSIX"))
                     .environment(\.colorScheme, dark ? .dark : .light)
                     .environment(\.displayScale, 2)

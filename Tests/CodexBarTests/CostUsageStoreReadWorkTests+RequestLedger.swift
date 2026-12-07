@@ -84,3 +84,56 @@ extension CostUsageStoreReadWorkTests {
         #expect(await fixture.store.readSnapshot() == persisted)
     }
 }
+
+extension CostUsageStoreReadWorkTests {
+    @Test
+    func `stored details decode the request ledger only as far as each read needs`() throws {
+        var ledger = CostUsageScanner.CodexRequestLedgerState()
+        ledger.responseIDs = ["fixture-response-0"]
+        ledger.mirroredResponses = ["fixture-snapshot-0": "fixture-response-0"]
+        ledger.turnModels = ["fixture-turn": ReadWorkFixture.model]
+        var performance = CostUsageScanner.CodexTurnPerformanceState()
+        performance.reportedOutputTokens = 3
+        ledger.turnPerformance = ["fixture-turn": performance]
+        let details = CostUsageStore.StoredFileDetails(
+            lastTotals: .init(input: 4, cached: 1, output: 2),
+            projectPath: "/synthetic/project",
+            canonicalProjectPath: nil,
+            costCacheComplete: true,
+            session: nil,
+            workspaceFingerprint: nil,
+            hasRows: true,
+            hasTurnIDs: true,
+            hasTokenSnapshots: false,
+            hasSeenRawTotals: false,
+            divergentTotals: nil,
+            interleavedTotals: nil,
+            parserRevision: 1,
+            hasExactUsageRowIndex: true,
+            forkAccountingState: nil,
+            requestLedgerState: ledger)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let payload = try encoder.encode(details)
+        func decode(_ projection: CostUsageStore.CodexRequestLedgerProjection?) throws
+            -> CostUsageStore.StoredFileDetails
+        {
+            let decoder = projection?.configured(JSONDecoder()) ?? JSONDecoder()
+            return try decoder.decode(CostUsageStore.StoredFileDetails.self, from: payload)
+        }
+
+        // The default decode stays lossless, so persisted payloads round-trip unchanged.
+        #expect(try encoder.encode(decode(nil)) == payload)
+        #expect(try decode(.full).requestLedgerState == ledger)
+        var reportLedger = CostUsageScanner.CodexRequestLedgerState()
+        reportLedger.turnPerformance = ledger.turnPerformance
+        let report = try decode(.turnPerformance)
+        #expect(report.requestLedgerState == reportLedger)
+        #expect(report.requestLedgerState?.mirroredResponses?.isEmpty == true)
+        let status = try decode(.omitted)
+        #expect(status.requestLedgerState == nil)
+        #expect(status.projectPath == "/synthetic/project")
+        #expect(status.lastTotals == details.lastTotals)
+        #expect(status.parserRevision == 1)
+    }
+}

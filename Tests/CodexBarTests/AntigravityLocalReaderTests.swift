@@ -904,6 +904,16 @@ struct AntigravityLocalReaderTests {
 
 extension AntigravityLocalReaderTests {
     @Test
+    func `stacked routing variants price from the base model or its alias`() {
+        // A tiered route at an effort tier records both suffixes.
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-fixture-a-tiered-high")
+            == "gemini-fixture-a")
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-3.1-pro-tiered-low")
+            == "gemini-3.1-pro-preview")
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: "-tiered-low") == nil)
+    }
+
+    @Test
     func `gemini pro product aliases price from the catalogued preview model`() async throws {
         let fixture = try Fixture()
         let catalog = try JSONDecoder().decode(ModelsDevCatalog.self, from: Data(#"""
@@ -1190,5 +1200,104 @@ extension AntigravityLocalReaderTests {
 
         #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-3.7-flash-safety-le")
             == "gemini-3.7-flash")
+    }
+
+    @Test
+    func `trial Gemini 4 Argon turns price from the base Argon model`() async throws {
+        let fixture = try Fixture()
+        let catalog = try JSONDecoder().decode(ModelsDevCatalog.self, from: Data(#"""
+        {
+            "google": {
+                "id": "google",
+                "name": "Google",
+                "models": {
+                    "gemini-4-argon": {
+                        "id": "gemini-4-argon",
+                        "cost": {"input": 2, "output": 10, "cache_read": 0.1}
+                    }
+                }
+            }
+        }
+        """#.utf8))
+        let cacheRoot = fixture.root.appendingPathComponent("scanner-cache")
+        #expect(ModelsDevCache.save(catalog: catalog, fetchedAt: Fixture.now, cacheRoot: cacheRoot))
+        try fixture.database(blobs: [Fixture.blob(model: "gemini-4-argon-trial")])
+
+        let snapshot = try await fixture.snapshot()
+        let expected = 100 * 2e-6 + 50 * 0.1e-6 + 37 * 10e-6
+        #expect(abs((snapshot.last30DaysCostUSD ?? .nan) - expected) < 1e-9)
+        #expect(snapshot.daily.first?.modelBreakdowns?.first?.modelName == "gemini-4-argon-trial")
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-4-argon-trial") == "gemini-4-argon")
+    }
+
+    @Test
+    func `Gemini 3.8 Flash n turns price from the base Flash model`() async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(#"""
+        {
+            "google": {
+                "id": "google",
+                "name": "Google",
+                "models": {
+                    "gemini-3.8-flash": {
+                        "id": "gemini-3.8-flash",
+                        "cost": {"input": 1, "output": 2, "cache_read": 0.2}
+                    }
+                }
+            }
+        }
+        """#, in: fixture)
+        try fixture.database(blobs: [Fixture.blob(model: "gemini-3.8-flash-n", modelID: 1318)])
+
+        let snapshot = try await fixture.snapshot()
+        let expected = 100e-6 + 50 * 0.2e-6 + 37 * 2e-6
+        let entry = try #require(snapshot.daily.first)
+        #expect(abs((entry.costUSD ?? .nan) - expected) < 1e-9)
+        #expect(entry.unpricedRequestCount == 0)
+        #expect(entry.modelBreakdowns?.first?.modelName == "gemini-3.8-flash-n")
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-3.8-flash-n") == "gemini-3.8-flash")
+    }
+
+    @Test(arguments: [
+        ("gemini-fixture-a-medium", "gemini-fixture-a"),
+        ("gemini-fixture-a-high", "gemini-fixture-a"),
+        ("claude-sonnet-5-5-medium", "claude-sonnet-5-5"),
+        ("claude-sonnet-5-5-max", "claude-sonnet-5-5"),
+    ])
+    func `effort tiers price from their base model`(model: String, base: String) async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(#"""
+        {
+            "google": {
+                "id": "google",
+                "name": "Google",
+                "models": {
+                    "gemini-fixture-a": {
+                        "id": "gemini-fixture-a",
+                        "cost": {"input": 1, "output": 2, "cache_read": 0.2}
+                    }
+                }
+            },
+            "anthropic": {
+                "id": "anthropic",
+                "name": "Anthropic",
+                "models": {
+                    "claude-sonnet-5-5": {
+                        "id": "claude-sonnet-5-5",
+                        "cost": {"input": 1, "output": 2, "cache_read": 0.2}
+                    }
+                }
+            }
+        }
+        """#, in: fixture)
+        try fixture.database(blobs: [Fixture.blob(model: model)])
+
+        let snapshot = try await fixture.snapshot()
+        let expected = 100e-6 + 50 * 0.2e-6 + 37 * 2e-6
+        let entry = try #require(snapshot.daily.first)
+        #expect(abs((entry.costUSD ?? .nan) - expected) < 1e-9)
+        #expect(entry.unpricedRequestCount == 0)
+        #expect(entry.modelBreakdowns?.first?.modelName == model)
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: model) == base)
     }
 }

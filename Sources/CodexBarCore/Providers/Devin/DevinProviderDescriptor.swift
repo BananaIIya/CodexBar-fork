@@ -61,8 +61,14 @@ public enum DevinProviderDescriptor {
                     ProviderColor(hex: 0xFFFFFF),
                 ]),
             tokenCost: ProviderTokenCostConfig(
-                supportsTokenCost: false,
-                noDataMessage: { "Devin cost summary is not supported." }),
+                supportsTokenCost: true,
+                noDataMessage: { "No Devin CLI local session token history found in ~/.local/share/devin/cli." },
+                menuHintLines: [
+                    .literal("Local Devin CLI and Desktop turns at list prices · Devin bills by quota"),
+                ],
+                supportsTokenSnapshot: true,
+                showsHintInProviderDetails: true,
+                estimateDisclaimer: "Local token estimate · cloud sessions are not included"),
             presentation: ProviderUsagePresentation(
                 costPresenter: { snapshot in
                     guard let cost = snapshot.providerCost, cost.period == "Extra usage balance" else {
@@ -76,13 +82,18 @@ public enum DevinProviderDescriptor {
                             currencyCode: cost.currencyCode)],
                         menuCardStyle: .extraUsageBalance)
                 },
-                menuCard: ProviderMenuCardPresentation(costVisibilityResolver: { $0.showOptionalUsage })),
+                menuCard: ProviderMenuCardPresentation(
+                    costVisibilityResolver: { $0.showOptionalUsage },
+                    supportsInlineTokenCostDashboard: true)),
             fetchPlan: ProviderFetchPlan(
                 sourceModes: [.auto, .web],
-                pipeline: ProviderFetchPipeline(resolveStrategies: { _ in [DevinWebFetchStrategy()] })),
+                pipeline: ProviderFetchPipeline(resolveStrategies: { _ in
+                    [DevinWebFetchStrategy(), DevinAppQuotaCacheFetchStrategy()]
+                })),
             cli: ProviderCLIConfig(
                 name: "devin",
                 versionDetector: nil,
+                supportsCostCommand: true,
                 browserSupportExemption: { _, environment, settings in
                     #if os(Linux)
                     settings?.devin?.cookieSource == .manual &&
@@ -130,13 +141,38 @@ struct DevinWebFetchStrategy: ProviderFetchStrategy {
             sourceLabel: "web")
     }
 
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
+    /// Auto falls back to Devin Desktop's quota cache; an explicit manual token keeps its own error.
+    func shouldFallback(on _: Error, context: ProviderFetchContext) -> Bool {
+        context.sourceMode == .auto && context.settings?.devin?.cookieSource != .manual
     }
 
     private static func organizationOverride(context: ProviderFetchContext) -> String? {
         context.env["DEVIN_ORGANIZATION"]
             ?? context.env["DEVIN_ORG"]
             ?? context.settings?.devin?.organization
+    }
+}
+
+/// Auto-mode fallback to the quota that Devin Desktop caches locally; needs no browser session or network.
+struct DevinAppQuotaCacheFetchStrategy: ProviderFetchStrategy {
+    let id: String = "devin.app"
+    let kind: ProviderFetchKind = .localProbe
+
+    func isAvailable(_ context: ProviderFetchContext) async -> Bool {
+        guard context.sourceMode == .auto, context.settings?.devin?.cookieSource != .manual else { return false }
+        let cacheURL = DevinAppQuotaCacheReader(environment: context.env).databaseURL
+        return FileManager.default.fileExists(atPath: cacheURL.path)
+    }
+
+    func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
+        let result = try DevinAppQuotaCacheReader(environment: context.env).read()
+        let usage = result.snapshot.toUsageSnapshot()
+        return self.makeResult(
+            usage: result.isEstimated ? usage.withDataConfidence(.estimated) : usage,
+            sourceLabel: "devin-app")
+    }
+
+    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
+        false
     }
 }

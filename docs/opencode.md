@@ -160,5 +160,12 @@ The base OpenCode provider still tracks its web dashboard, and OpenCode Go's loc
   twice. Explicit totals are used as recorded; older rows without a total sum the five complete token components.
   Missing, malformed, negative, or overflowing counts remain unknown rather than becoming zero. A day containing
   a row without usable tokens has no complete token total. These device-local counts add history detail only:
-  they do not change account quota, and costs still come from the recorded `cost` field, never token pricing.
+  they do not change account quota.
+- Positive recorded `cost` values are used as recorded. OpenCode 2.x writes `cost: 0` for `opencode-go` turns while
+  still recording tokens, so cost history prices a zero-cost row from its tokens: input, output plus reasoning,
+  cache read, and cache write, at custom pricing for `opencode-go/<model>` when configured, otherwise at the
+  `opencode-go` route of the cached models.dev catalog. Time-of-day multipliers in OpenCode's own catalog are not
+  applied. Rows without input and output counts, without a model identifier, or with an unpriced model keep the
+  recorded zero. These estimates affect cost history only; local quota percentages keep summing recorded `cost`,
+  because Go's limit accounting does not follow list prices.
 - `codexbar cost --provider opencodego --format json` exports this same device-local daily and per-model history, honoring the selected cost time zone and All history period. Use `--format text --breakdown` for daily and per-model text tables. The cost command reads the local database independently of the app's usage source. It does not fetch remote account quotas or import cookies; the reader checks the existing local auth file only to classify missing history.

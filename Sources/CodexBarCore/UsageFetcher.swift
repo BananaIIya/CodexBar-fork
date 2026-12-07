@@ -823,6 +823,15 @@ private enum RPCAccountDetails: Decodable {
     }
 }
 
+private struct RPCAccountTokenUsageResponse: Decodable {
+    struct Bucket: Decodable {
+        let startDate: String
+        let tokens: Int
+    }
+
+    let dailyUsageBuckets: [Bucket]?
+}
+
 private struct RPCRateLimitsResponse: Decodable, Encodable {
     let rateLimits: RPCRateLimitSnapshot
     let rateLimitsByLimitId: [String: RPCRateLimitSnapshot]?
@@ -1071,6 +1080,12 @@ private final class CodexRPCClient: @unchecked Sendable {
         return try self.decodeResult(from: message)
     }
 
+    /// Account-wide daily tokens; the server aggregates the whole account history, so it can take a while.
+    func fetchAccountTokenUsage() async throws -> RPCAccountTokenUsageResponse {
+        let message = try await self.request(method: "account/usage/read", timeout: 90)
+        return try self.decodeResult(from: message)
+    }
+
     func shutdown() {
         Self.log.debug("Codex RPC stopping")
         RPCChildProcessTeardown.terminate(process: self.process, stdin: self.stdin)
@@ -1289,6 +1304,21 @@ public struct UsageFetcher: Sendable {
             throw UsageError.noRateLimitsFound
         }
         return credits
+    }
+
+    public func loadAccountDailyTokens() async throws -> CodexAccountDailyTokens {
+        let rpc = try CodexRPCClient(
+            arguments: self.codexArguments,
+            environment: self.environment,
+            initializeTimeoutSeconds: self.initializeTimeoutSeconds,
+            requestTimeoutSeconds: self.requestTimeoutSeconds,
+            resolveExecutable: self.codexExecutableResolver)
+        defer { rpc.shutdown() }
+        try await rpc.initialize(clientName: "codexbar", clientVersion: "0.5.4")
+        let response = try await rpc.fetchAccountTokenUsage()
+        return CodexAccountDailyTokens(
+            fetchedAt: Date(),
+            buckets: (response.dailyUsageBuckets ?? []).map { .init(day: $0.startDate, tokens: $0.tokens) })
     }
 
     public func debugRawRateLimits() async -> String {

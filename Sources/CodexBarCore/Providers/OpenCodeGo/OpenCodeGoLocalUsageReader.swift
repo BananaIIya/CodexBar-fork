@@ -55,6 +55,17 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
         historyDays: Int = 30,
         calendar: Calendar = .current) throws -> OpenCodeGoUsageSnapshot
     {
+        try self.fetch(now: now, historyDays: historyDays, calendar: calendar, pricing: nil)
+    }
+
+    /// `pricing` estimates dollars for daily history rows whose recorded cost is zero; quota windows keep the
+    /// recorded cost. See ``TokenPricing``.
+    func fetch(
+        now: Date,
+        historyDays: Int,
+        calendar: Calendar,
+        pricing: TokenPricing?) throws -> OpenCodeGoUsageSnapshot
+    {
         let hasAuth = Self.hasAuthKey(at: self.authURL)
         guard FileManager.default.fileExists(atPath: self.databaseURL.path) else {
             if hasAuth {
@@ -67,7 +78,7 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
         guard !rows.isEmpty else {
             throw hasAuth ? OpenCodeGoLocalUsageError.historyUnavailable("no local usage rows") : .notDetected
         }
-        return Self.snapshot(rows: rows, now: now, historyDays: historyDays, calendar: calendar)
+        return Self.snapshot(rows: rows, now: now, historyDays: historyDays, calendar: calendar, pricing: pricing)
     }
 
     private func readRows() throws -> [UsageRow] {
@@ -331,7 +342,8 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
         rows: [UsageRow],
         now: Date,
         historyDays: Int,
-        calendar: Calendar) -> OpenCodeGoUsageSnapshot
+        calendar: Calendar,
+        pricing: TokenPricing?) -> OpenCodeGoUsageSnapshot
     {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let sessionStart = nowMs - Int64(Self.fiveHours * 1000)
@@ -365,7 +377,8 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
             rollingResetInSec: rollingResetInSec,
             weeklyResetInSec: max(0, Int((weekEndMs - nowMs) / 1000)),
             monthlyResetInSec: max(0, Int((monthBounds.endMs - nowMs) / 1000)),
-            daily: self.dailyEntries(rows: rows, now: now, historyDays: historyDays, calendar: calendar),
+            daily: self.dailyEntries(
+                rows: rows, now: now, historyDays: historyDays, calendar: calendar, pricing: pricing),
             updatedAt: now)
     }
 
@@ -374,7 +387,8 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
         rows: [UsageRow],
         now: Date,
         historyDays: Int,
-        calendar: Calendar) -> [CostUsageDailyReport.Entry]
+        calendar: Calendar,
+        pricing: TokenPricing?) -> [CostUsageDailyReport.Entry]
     {
         guard let since = calendar.date(byAdding: .day, value: -(max(1, historyDays) - 1), to: now) else {
             return []
@@ -388,9 +402,11 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
             let trimmedModel = row.model.trimmingCharacters(in: .whitespacesAndNewlines)
             let model = trimmedModel.isEmpty ? "unknown" : trimmedModel
             let tokens = row.tokens
+            let cost = row.cost > 0 ? row.cost
+                : Self.estimatedCost(model: trimmedModel, tokens: tokens, pricing: pricing) ?? row.cost
             let breakdown = CostUsageDailyReport.ModelBreakdown(
                 modelName: model,
-                costUSD: row.cost,
+                costUSD: cost,
                 totalTokens: tokens?.resolvedTotal,
                 requestCount: 1,
                 inputTokens: tokens?.input,
@@ -407,11 +423,24 @@ public struct OpenCodeGoLocalUsageReader: Sendable {
                 reasoningTokens: tokens?.reasoning,
                 totalTokens: tokens?.resolvedTotal,
                 requestCount: 1,
-                costUSD: row.cost,
+                costUSD: cost,
                 modelsUsed: [model],
                 modelBreakdowns: [breakdown])
         }
         return CostUsageDailyReport.merged([.init(data: entries, summary: nil)], calendar: calendar).data
+    }
+
+    private static func estimatedCost(model: String, tokens: TokenCounts?, pricing: TokenPricing?) -> Double? {
+        guard let pricing, !model.isEmpty, let tokens, let input = tokens.input, let output = tokens.output,
+              let billedOutput = CheckedSum.integers([output, tokens.reasoning ?? 0])
+        else { return nil }
+        // OpenCode reports reasoning separately from output; providers bill it as output.
+        return pricing.costUSD(
+            model: model,
+            inputTokens: input,
+            outputTokens: billedOutput,
+            cacheReadTokens: tokens.cache?.read ?? 0,
+            cacheWriteTokens: tokens.cache?.write ?? 0)
     }
 
     private static func percent(used: Double, limit: Double) -> Double {
@@ -592,5 +621,57 @@ extension OpenCodeGoLocalUsageReader {
         let key: String?
         let access: String?
         let expires: Double?
+    }
+}
+
+extension OpenCodeGoLocalUsageReader {
+    /// Estimates list-price dollars for turns that OpenCode recorded at `cost: 0`.
+    ///
+    /// OpenCode 2.x still records token counts for `opencode-go` turns but writes `cost: 0`, so spend history
+    /// would read $0 while Go quota drains. Estimates use custom pricing first, then the `opencode-go` route of
+    /// the cached models.dev catalog, without time-of-day multipliers. Only daily history uses them: Go's limit
+    /// accounting does not track list prices (one 5-hour window filled at about three times its $12 list value),
+    /// so quota windows keep the recorded cost.
+    struct TokenPricing {
+        static let providerID = "opencode-go"
+
+        let customPricing: CostUsageCustomPricing
+        let resolver: CostUsagePricing.ClaudeResolver
+
+        /// Custom pricing from `environment`, then the models.dev catalog cached under `cacheRoot` (the app's
+        /// default cache when nil).
+        static func live(environment: [String: String], now: Date, cacheRoot: URL?) -> TokenPricing {
+            TokenPricing(
+                customPricing: CostUsageCustomPricing.load(environment: environment),
+                resolver: CostUsagePricing.ClaudeResolver(now: now, cacheRoot: cacheRoot))
+        }
+
+        func costUSD(
+            model: String,
+            inputTokens: Int,
+            outputTokens: Int,
+            cacheReadTokens: Int,
+            cacheWriteTokens: Int) -> Double?
+        {
+            let estimate: Double? = if self.customPricing.rates(providerID: Self.providerID, model: model) != nil {
+                self.customPricing.costUSD(
+                    providerID: Self.providerID,
+                    model: model,
+                    inputTokens: inputTokens,
+                    outputTokens: outputTokens,
+                    cacheReadTokens: cacheReadTokens,
+                    cacheWriteTokens: cacheWriteTokens)
+            } else {
+                self.resolver.costUSD(
+                    model: model,
+                    providerID: Self.providerID,
+                    inputTokens: inputTokens,
+                    cacheReadInputTokens: cacheReadTokens,
+                    cacheCreationInputTokens: cacheWriteTokens,
+                    outputTokens: outputTokens)
+            }
+            guard let estimate, estimate.isFinite, estimate >= 0 else { return nil }
+            return estimate
+        }
     }
 }

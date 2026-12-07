@@ -91,8 +91,30 @@ struct OverviewSpendSummary: Equatable {
     }
 }
 
+/// Overview total: each provider card's history cost and tokens, added up as the cards show them.
+struct OverviewCardSpendTotal: Equatable {
+    let costText: String
+    let tokenText: String?
+
+    init?(snapshots: [CostUsageTokenSnapshot], preferredCurrencyCode: String) {
+        let costs = snapshots.compactMap { snapshot in
+            snapshot.last30DaysCostUSD.map { (value: $0, currency: snapshot.currencyCode) }
+        }
+        guard !costs.isEmpty else { return nil }
+        let currency = UsageFormatter.effectiveCurrencyCode(
+            preferred: preferredCurrencyCode,
+            providerCurrency: costs.first?.currency)
+        let total = costs.reduce(0.0) { sum, cost in
+            sum + (CurrencyExchange.shared.convert(amount: cost.value, from: cost.currency, to: currency) ?? cost.value)
+        }
+        self.costText = UsageFormatter.currencyString(total, currencyCode: currency)
+        let tokens = snapshots.compactMap(\.last30DaysTokens).reduce(0, +)
+        self.tokenText = tokens > 0 ? L("%@ tokens", ShareStatsFormatting.compactCount(tokens)) : nil
+    }
+}
+
 struct OverviewSpendSummaryCardView: View {
-    let summary: OverviewSpendSummary
+    let summary: OverviewCardSpendTotal
     let days: Int
     let width: CGFloat
 
@@ -106,30 +128,17 @@ struct OverviewSpendSummaryCardView: View {
             }
             .foregroundStyle(.secondary)
 
-            Text(self.summary.primarySpendText)
+            Text(self.summary.costText)
                 .font(.system(.title2, design: .rounded, weight: .bold))
                 .monospacedDigit()
                 .lineLimit(2)
 
-            HStack(spacing: 8) {
-                Text(self.summary.providerCoverageText)
-                if let tokenText = self.summary.tokenText {
-                    Text("·")
-                    Text(tokenText)
-                }
+            if let tokenText = self.summary.tokenText {
+                Text(tokenText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-
-            Text("\(self.summary.historyCoverageText) · \(self.summary.provenanceText)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-            Text(self.summary.pricingCoverageText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
         }
         .padding(.horizontal, UsageMenuCardLayout.horizontalPadding)
         .padding(.vertical, 10)

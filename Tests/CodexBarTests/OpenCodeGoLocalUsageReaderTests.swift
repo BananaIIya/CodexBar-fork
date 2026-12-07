@@ -865,6 +865,163 @@ extension OpenCodeGoLocalUsageReaderTests {
         }
     }
 
+    @Test
+    func `zero recorded cost is priced from tokens for cost history only`() throws {
+        let env = try Self.makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: env.root) }
+        try Self.createDatabase(at: env.databaseURL, includeSessionMessages: true)
+        let now = Date(timeIntervalSince1970: 1_772_798_400)
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL,
+            createdMs: Self.ms(now) - 1000,
+            cost: 0,
+            model: Self.pricedModel,
+            tokens: Self.pricedTokens)
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL,
+            createdMs: Self.ms(now) - 2000,
+            cost: 0.5,
+            model: Self.pricedModel,
+            tokens: Self.pricedTokens)
+
+        let snapshot = try OpenCodeGoLocalUsageReader(authURL: env.authURL, databaseURL: env.databaseURL)
+            .fetch(now: now, historyDays: 30, calendar: .current, pricing: Self.pricing())
+
+        let entry = try #require(snapshot.daily.first)
+        #expect(abs((entry.costUSD ?? -1) - (0.5 + Self.pricedTokensEstimate)) < 1e-12)
+        #expect(abs((entry.modelBreakdowns?.first?.costUSD ?? -1) - (0.5 + Self.pricedTokensEstimate)) < 1e-12)
+        // Quota windows keep recorded dollars: 0.5 of the $12 five-hour denominator.
+        #expect(snapshot.rollingUsagePercent == 4.2)
+    }
+
+    @Test
+    func `zero cost rows without priceable tokens keep the recorded zero`() throws {
+        let env = try Self.makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: env.root) }
+        try Self.createDatabase(at: env.databaseURL, includeSessionMessages: true)
+        let now = Date(timeIntervalSince1970: 1_772_798_400)
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL,
+            createdMs: Self.ms(now) - 1000,
+            cost: 0,
+            model: "unpriced-test-model",
+            tokens: Self.pricedTokens)
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL,
+            createdMs: Self.ms(now) - 2000,
+            cost: 0,
+            model: Self.pricedModel,
+            tokens: ["total": 50])
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL, createdMs: Self.ms(now) - 3000, cost: 0, model: "", tokens: Self.pricedTokens)
+
+        let snapshot = try OpenCodeGoLocalUsageReader(authURL: env.authURL, databaseURL: env.databaseURL)
+            .fetch(now: now, historyDays: 30, calendar: .current, pricing: Self.pricing())
+
+        #expect(snapshot.daily.first?.costUSD == 0)
+        #expect(snapshot.daily.first?.requestCount == 3)
+    }
+
+    @Test
+    func `cost fetcher prices zero cost rows from the cached catalog`() async throws {
+        let env = try Self.makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: env.root) }
+        try Self.createDatabase(at: env.databaseURL, includeSessionMessages: true)
+        let now = Date(timeIntervalSince1970: 1_772_798_400)
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL,
+            createdMs: Self.ms(now) - 1000,
+            cost: 0,
+            model: Self.pricedModel,
+            tokens: Self.pricedTokens)
+        let cache = env.root.appendingPathComponent("pricing-cache", isDirectory: true)
+        #expect(ModelsDevCache.save(catalog: Self.catalog, fetchedAt: now, cacheRoot: cache))
+
+        let snapshot = try await CostUsageFetcher(scannerOptions: .init(cacheRoot: cache, calendar: .current))
+            .loadTokenSnapshot(
+                provider: .opencodego,
+                environment: ["HOME": env.root.path],
+                now: now,
+                allowPricingRefresh: false)
+
+        #expect(abs((snapshot.last30DaysCostUSD ?? -1) - Self.pricedTokensEstimate) < 1e-12)
+    }
+
+    @Test
+    func `menu local snapshot prices zero cost rows like the cost command`() throws {
+        let env = try Self.makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: env.root) }
+        try Self.createDatabase(at: env.databaseURL, includeSessionMessages: true)
+        let now = Date(timeIntervalSince1970: 1_772_798_400)
+        try Self.insertSessionMessage(
+            databaseURL: env.databaseURL,
+            createdMs: Self.ms(now) - 1000,
+            cost: 0,
+            model: Self.pricedModel,
+            tokens: Self.pricedTokens)
+        let cache = env.root.appendingPathComponent("pricing-cache", isDirectory: true)
+        #expect(ModelsDevCache.save(catalog: Self.catalog, fetchedAt: now, cacheRoot: cache))
+
+        let snapshot = try OpenCodeGoLocalUsageFetchStrategy.loadLocalSnapshot(
+            context: Self.fetchContext(),
+            homeDirectory: env.root,
+            cacheRoot: cache,
+            now: now)
+
+        let cost = snapshot.daily.compactMap(\.costUSD).reduce(0, +)
+        #expect(abs(cost - Self.pricedTokensEstimate) < 1e-12)
+        #expect(snapshot.rollingUsagePercent == 0)
+    }
+
+    private struct StubClaudeFetcher: ClaudeUsageFetching {
+        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
+            throw ClaudeUsageError.parseFailed("stub")
+        }
+
+        func debugRawProbe(model _: String) async -> String {
+            "stub"
+        }
+
+        func detectVersion() -> String? {
+            nil
+        }
+    }
+
+    private static func fetchContext() -> ProviderFetchContext {
+        ProviderFetchContext(
+            runtime: .app,
+            sourceMode: .auto,
+            includeCredits: false,
+            webTimeout: 1,
+            webDebugDumpHTML: false,
+            verbose: false,
+            env: [:],
+            settings: nil,
+            fetcher: UsageFetcher(environment: [:]),
+            claudeFetcher: StubClaudeFetcher(),
+            browserDetection: BrowserDetection(cacheTTL: 0))
+    }
+
+    private static let pricedModel = "glm-test-model"
+    private static var pricedTokens: [String: Any] {
+        ["input": 1000, "output": 100, "reasoning": 400, "cache": ["read": 10000, "write": 0]]
+    }
+
+    /// $1.40 input, $4.40 output (reasoning billed as output), and $0.26 cache read per million tokens.
+    private static let pricedTokensEstimate: Double = (1000 * 1.4 + 500 * 4.4 + 10000 * 0.26) / 1_000_000
+
+    private static var catalog: ModelsDevCatalog {
+        ModelsDevCatalog(providers: ["opencode-go": .init(
+            id: "opencode-go", name: "OpenCode Go", models: [pricedModel: .init(
+                id: pricedModel, name: nil, cost: .init(input: 1.4, output: 4.4, cacheRead: 0.26), limit: nil)])])
+    }
+
+    private static func pricing() -> OpenCodeGoLocalUsageReader.TokenPricing {
+        OpenCodeGoLocalUsageReader.TokenPricing(
+            customPricing: .empty,
+            resolver: CostUsagePricing.ClaudeResolver(catalog: self.catalog))
+    }
+
     private static func makeEnvironment() throws -> (root: URL, authURL: URL, databaseURL: URL) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("OpenCodeGoLocalUsageReaderTests-\(UUID().uuidString)", isDirectory: true)

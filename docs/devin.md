@@ -9,7 +9,8 @@ read_when:
 # Devin Provider
 
 The Devin provider tracks included daily and weekly usage quotas from
-[app.devin.ai](https://app.devin.ai).
+[app.devin.ai](https://app.devin.ai), falls back to Devin Desktop's local quota cache in Auto mode, and estimates
+local Devin CLI token spend.
 
 ## Setup
 
@@ -115,3 +116,46 @@ GET https://app.devin.ai/api/<internal-org-id>/billing/quota/usage
 The response supplies daily and weekly usage percentages plus reset timestamps. CodexBar omits the daily quota when Devin sets `hide_daily_quota` to `true`, while retaining weekly usage and extra balance.
 If Devin changes or expires the browser
 session, sign in again and refresh CodexBar.
+
+## Devin Desktop quota cache (Auto fallback)
+
+Devin Desktop (the former Windsurf editor, still bundle ID `com.exafunction.windsurf`) caches the signed-in account's
+plan after each plan refresh in
+`~/Library/Application Support/Devin/User/globalStorage/state.vscdb`, under the ItemTable key
+`windsurf.reactSettings.cachedPlanInfoData:<user>`. When Auto's web request fails, for example because no browser has a
+Devin session, CodexBar reads that cache instead and labels the source `devin-app`. It needs no network request,
+browser storage, or Keychain access. Manual auth never falls back.
+
+The cache supplies daily and weekly remaining percentages, their reset times, the plan name, and the overage balance
+(`overageBalanceMicros`, shown as Extra usage). `hideDailyQuota` and `hideWeeklyQuota` hide the matching window. The
+cache is only as fresh as Devin Desktop's last refresh. A window whose reset time has already passed restarts at 0%
+with its next reset, and the result is marked estimated because usage since that reset is unknown. When several Devin
+accounts have signed in on the device, the most recently written cache row wins.
+
+## Local cost history (Devin CLI and Desktop local agent)
+
+Devin bills by quota and records no dollar cost. The Devin CLI, which Devin Desktop bundles for its local agent, records
+token metrics for each response in `~/.local/share/devin/cli/sessions.db` (or `$DEVIN_SESSIONS_DIR/sessions.db`).
+CodexBar reads assistant `message_nodes` rows read-only and uses `metadata.metrics` input, output, cache-read, and
+cache-creation tokens, bucketed by `metadata.created_at`. One response can be stored on several nodes with identical
+metrics, so each `request_id` counts once. `codexbar cost --provider devin` exports the same history.
+
+Dollars are list-price estimates, not Devin charges:
+
+- Devin model IDs look like `<model>-<effort>[-fast|-priority]`. Vendor models use the vendor's first-party catalog
+  price: `claude-*` from Anthropic, `gpt-*` from OpenAI, `kimi-*` from Moonshot AI (`moonshotai`), and `glm-*` from Z.AI
+  (`zai`). Devin's dashed minor version is restored (`gpt-6-2-…` → `gpt-6.2-…`, `glm-5-3-flash` → `glm-5.3-flash`,
+  `kimi-k3-1-…` → `kimi-k3.1-…`). The full ID is tried before the effort suffix is removed.
+- Devin's own SWE models use Devin's published self-serve list price per 1M tokens
+  ([Devin models](https://docs.devin.ai/desktop/models)): SWE-2.1 (`swe-2-1-*`) $2.00 input, $10.00 output, $0.20
+  cache read; SWE-2 (`swe-2-*`) $3.00 input, $15.00 output, $0.30 cache read. Launch promotions and free periods are
+  ignored, like every other list-price estimate. Devin publishes no SWE cache-write price, so a response with cache
+  writes stays unpriced, and faster tiers (`-fast`, `-priority`, Ultrafast) are not priced at the standard rate.
+- `-priority` and `-fast` use a published `<model>-fast` price when the catalog has one. Otherwise OpenAI Priority uses
+  CodexBar's API Fast multiplier for that model, or 2x when none is known. Anthropic fast mode stays unpriced rather than
+  being shown at Standard rates.
+- Internal compaction calls and Devin models without a published price have no token price. Their tokens are counted
+  and the rows are marked unpriced. Custom pricing for `devin/<model ID>` prices them and overrides the SWE list price,
+  and custom pricing for the vendor route (for example `openai/<model>`) overrides catalog prices.
+
+Cloud sessions run remotely and leave no token history in this database.

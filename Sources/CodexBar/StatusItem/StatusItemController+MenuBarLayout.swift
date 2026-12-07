@@ -249,7 +249,7 @@ extension StatusItemController {
         guard !self.menuBarUsageSource(for: provider).isFleet else {
             return MenuBarLayoutCostValues(today: nil, last30Days: nil, todayUSD: nil, last30DaysUSD: nil)
         }
-        let snapshot = self.store.tokenSnapshotForCurrentProviderConfig(for: provider)?.snapshot
+        let snapshot = self.store.tokenSnapshotIncludingOffDeviceUsage(for: provider)
         let sourceCurrencyCode = snapshot?.currencyCode ?? "USD"
         let preferredCurrencyCode = self.settings.preferredCurrencyCode
         let todayAmount = MenuBarLayoutCostResolver.todayCostUSD(snapshot: snapshot, now: now)

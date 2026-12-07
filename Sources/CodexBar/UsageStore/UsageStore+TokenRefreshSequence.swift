@@ -16,6 +16,7 @@ extension UsageStore {
     }
 
     func scheduleTokenRefresh() {
+        self.refreshCodexAccountUsageIfDue()
         guard self.tokenRefreshSequenceTask == nil, !self.hasForcedRefreshEnrichmentInFlight else { return }
         if self.startPendingForcedTokenRefreshIfPossible() {
             return

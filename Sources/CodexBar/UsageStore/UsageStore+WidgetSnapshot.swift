@@ -244,7 +244,7 @@ extension UsageStore {
             showSingleAccount: self.settings.claudeSwapShowSingleAccount)
         let activeSwapAccount = swapOwnsClaude ? self.claudeSwapAccountSnapshots.first(where: \.isActive) : nil
         let snapshot = swapOwnsClaude ? activeSwapAccount?.snapshot : self.snapshots[provider.instanceID]
-        let tokenSnapshot = self.tokenSnapshotForCurrentProviderConfig(for: provider)?.snapshot
+        let tokenSnapshot = self.tokenSnapshotIncludingOffDeviceUsage(for: provider)
         let claudeQuotaOwnerKey: String? = if swapOwnsClaude {
             activeSwapAccount.flatMap(Self.claudeSwapWidgetOwnerKey(for:))
         } else if provider == .claude {

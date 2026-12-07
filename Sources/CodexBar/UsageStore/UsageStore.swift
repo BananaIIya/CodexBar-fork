@@ -335,6 +335,11 @@ final class UsageStore {
     @ObservationIgnored var widgetUsagePreservationBlockedProviders: Set<ProviderInstanceID> = []
 
     @ObservationIgnored let codexFetcher: UsageFetcher
+    /// Account-wide Codex daily tokens (cloud sessions included), read once a day.
+    var codexAccountDailyTokens: CodexAccountDailyTokens?
+    @ObservationIgnored var codexAccountUsageTask: Task<Void, Never>?
+    @ObservationIgnored var codexAccountUsageLastAttemptAt: Date?
+    @ObservationIgnored var codexAccountUsageLoadedFromDisk = false
     @ObservationIgnored let claudeFetcher: any ClaudeUsageFetching
     @ObservationIgnored let costUsageFetcher: CostUsageFetcher
     @ObservationIgnored let browserDetection: BrowserDetection
@@ -502,7 +507,11 @@ final class UsageStore {
             lowPowerModeEnabled: lowPowerModeEnabled)
     }
 
-    @ObservationIgnored let tokenFetchTimeout: TimeInterval = 10 * 60
+    /// Cost scans share one serial queue and this deadline includes time spent waiting for it. Under sustained CPU
+    /// load a full catch-up keeps that queue busy for well over 10 minutes, and a shorter deadline then discards
+    /// every provider's finished work. The sequence is serialized, so a longer deadline never stacks passes.
+    nonisolated static let defaultTokenFetchTimeout: TimeInterval = 30 * 60
+    @ObservationIgnored let tokenFetchTimeout: TimeInterval = UsageStore.defaultTokenFetchTimeout
     @ObservationIgnored let startupBehavior: StartupBehavior
     @ObservationIgnored let planUtilizationPersistenceCoordinator: PlanUtilizationHistoryPersistenceCoordinator
 

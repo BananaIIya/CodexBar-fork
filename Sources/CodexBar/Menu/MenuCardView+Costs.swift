@@ -286,6 +286,19 @@ extension UsageMenuCardView.Model {
                 preferredCurrency: preferredCurrencyCode,
                 providerCurrency: snapshot.currencyCode)
             return String(format: L("Cursor-metered: %@ (%@)"), amount, windowLabel.lowercased())
+        } ?? (tokensOnly ? nil : snapshot.offDeviceUsage).map { usage in
+            // Codex cloud sessions, already part of the window line above.
+            let amount = usage.costUSD.map {
+                UsageFormatter.convertedCostString(
+                    $0,
+                    preferredCurrency: preferredCurrencyCode,
+                    providerCurrency: snapshot.currencyCode)
+            } ?? "—"
+            return String(
+                format: L("%@: %@ · %@ tokens"),
+                L("Cloud"),
+                amount,
+                UsageFormatter.tokenCountString(usage.tokens))
         }
         let incompleteCount = CostUsageIncompleteRequests.sum(snapshot.daily.map(\.incompleteRequestCount))
         let todayIncompleteCount = snapshot.summary(forLastDays: 1, calendar: calendar).incompleteRequestCount
